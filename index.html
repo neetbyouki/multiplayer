@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>MultiPlayer</title>
+<style>
+:root { color-scheme: dark; --bg:#11191d; --card:#1c292f; --line:#455862; --text:#eff6f6; --dim:#b4c6cd; --accent:#83e6cc; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:1rem/1.5 system-ui,sans-serif; }
+main { max-width:42rem; margin:auto; padding:14px 12px 28px; }
+header,.row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+header { justify-content:space-between; margin-bottom:14px; }
+h1,h2,h3,p { margin:0; overflow-wrap:anywhere; }
+h1 { font-size:1.65rem; }
+h2 { font-size:1.1rem; }
+h3 { font-size:1rem; }
+section,aside { min-width:0; margin-bottom:12px; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
+section > * + *, aside > * + *, .eq > * + * { margin-top:7px; }
+button,select,input { font:inherit; accent-color:var(--accent); }
+button,select,summary,.file,.check { min-height:44px; }
+button,select,.file { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+button,summary,.file { cursor:pointer; }
+button.primary,button[aria-pressed=true] { color:#10251f; background:var(--accent); border-color:var(--accent); }
+:disabled { opacity:.55; cursor:default; }
+:focus-visible,.file:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+summary { padding-block:10px; }
+.file,.check { display:inline-flex; align-items:center; gap:6px; }
+.file { position:relative; }
+.file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.level,.band { display:grid; grid-template-columns:auto minmax(0,1fr) 4ch; align-items:center; gap:8px; }
+.band { grid-template-columns:7ch minmax(0,1fr) 7ch; font-variant-numeric:tabular-nums; }
+input[type=range] { width:100%; min-width:0; min-height:44px; margin:0; }
+output { text-align:right; white-space:nowrap; }
+select { max-width:100%; }
+.note,.filename { color:var(--dim); }
+.note,.error { font-size:.875rem; }
+.error { color:#ffbeb0; }
+.error:empty,.note:empty { margin:0; }
+.eq { border-top:1px solid var(--line); padding-top:10px; }
+#add { width:100%; }
+.libraryEntry { border-top:1px solid var(--line); padding-block:8px; }
+.libraryEntry .row { margin-top:6px; }
+.saveStatus:empty { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MultiPlayer</h1>
+    <div class="row">
+      <button id="libraryButton" type="button" aria-expanded="false" aria-controls="library">保存済みの曲</button>
+      <button id="settingsButton" type="button" aria-expanded="false" aria-controls="settings">設定</button>
+    </div>
+  </header>
+  <section aria-label="全体操作">
+    <div class="row">
+      <button id="playAll" class="primary" type="button">全体再生</button>
+      <button id="pauseAll" type="button">全体一時停止</button>
+    </div>
+    <label class="level">マスター音量<input id="master" type="range" min="0" max="100"><output id="masterValue" for="master"></output></label>
+    <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
+  </section>
+  <aside id="settings" aria-labelledby="settingsTitle" hidden>
+    <h2 id="settingsTitle">設定</h2>
+    <label class="row" for="mode">再生モード
+      <select id="mode" aria-describedby="modeNote">
+        <option value="standard">標準10バンド</option>
+        <option value="light">軽量5バンド</option>
+        <option value="none">EQ なし</option>
+        <option value="direct">直接再生</option>
+      </select>
+    </label>
+    <p id="modeNote" class="note"></p>
+    <p id="protection" class="note">保存の保護: なし</p>
+  </aside>
+  <aside id="library" aria-labelledby="libraryTitle" hidden>
+    <h2 id="libraryTitle">保存済みの曲</h2>
+    <p id="libraryTotal" class="note"></p>
+    <p id="libraryUsage" class="note"></p>
+    <p id="libraryStatus" class="note" role="status"></p>
+    <div id="libraryEntries"></div>
+  </aside>
+  <div id="tracks"></div>
+  <button id="add" type="button">トラックを追加</button>
+  <p id="storageNote" class="note" role="status" hidden>この環境では設定を保存できません。開いている間は設定を使えます。</p>
+</main>
+<script>
+'use strict';
+
+const byId = id => document.getElementById(id);
+const Context = window.AudioContext || window.webkitAudioContext;
+const frequencies = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const standard = frequencies.map((_, index) => index);
+const light = [1, 3, 5, 7, 9];
+const modeNotes = new Map([
+  ['standard', '各トラックで10バンドの EQ を調整できます。'],
+  ['light', '5バンドだけ処理します。残りの調整値は標準モードに戻すと使えます。'],
+  ['none', '全トラックで EQ を迂回します。音量とミュートは使えます。'],
+  ['direct', '直接再生中は EQ を使えません。音量は端末側で調整してください。']
+]);
+const storageKey = 'multiplayer-settings-v1';
+let stored;
+let storageAvailable = true;
+function storageDenied() {
+  storageAvailable = false;
+  byId('storageNote').hidden = false;
+}
+try {
+  const raw = localStorage.getItem(storageKey);
+  try { stored = JSON.parse(raw); } catch {}
+} catch { storageDenied(); }
+
+const bounded = (value, min, max, fallback) => Number.isFinite(value)
+  ? Math.round(Math.min(max, Math.max(min, value))) : fallback;
+const tracks = Array.from({ length: 4 }, (_, index) => {
+  const saved = stored?.slots?.[index];
+  return {
+    number: index + 1, volume: bounded(saved?.volume, 0, 100, 65), eq: saved?.eq !== false,
+    bands: frequencies.map((_, band) => bounded(saved?.bands?.[band], -12, 12, 0)),
+    libraryId: typeof saved?.libraryId === 'string' ? saved.libraryId : null,
+    revision: 0, muted: false, loop: true, url: null, media: null, ui: null
+  };
+});
+let mode = modeNotes.has(stored?.mode) ? stored.mode : 'standard';
+let masterVolume = bounded(stored?.master, 0, 100, 65);
+let context;
+let masterGain;
+let openEQ;
+let userStarted = false;
+let mediaSession;
+try { mediaSession = navigator.mediaSession; } catch {}
+
+function save() {
+  if (!storageAvailable) return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({
+      mode, master: masterVolume,
+      slots: tracks.map(({ volume, eq, bands, libraryId }) => ({ volume, eq, bands, libraryId }))
+    }));
+  } catch { storageDenied(); }
+}
+
+
+const libraryUnavailable = 'この環境では iPhone 内に保存できません。毎回ファイルを選んでください';
+const missingSong = '保存済みの曲が見つかりません。選び直してください';
+const deletingSongs = new Set();
+let libraryDatabase;
+let protectionRequest;
+let libraryRefresh = 0;
+
+function openLibrary() {
+  if (!libraryDatabase) {
+    libraryDatabase = new Promise((resolve, reject) => {
+      const request = indexedDB.open('multiplayer-library-v1', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const songs = db.createObjectStore('songs', { keyPath: 'id' });
+        songs.createIndex('file', ['name', 'size'], { unique: true });
+        db.createObjectStore('blobs');
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('IndexedDB blocked'));
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
+    });
+  }
+  return libraryDatabase;
+}
+
+async function libraryTransaction(stores, mode, run) {
+  const db = await openLibrary();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(stores, mode);
+    let result;
+    transaction.oncomplete = () => resolve(result);
+    transaction.onabort = () => reject(transaction.error);
+    run(transaction, value => { result = value; });
+  });
+}
+
+async function showProtection() {
+  let protectedStorage = false;
+  try {
+    protectedStorage = await (protectionRequest ?? navigator.storage?.persisted?.());
+  } catch {}
+  byId('protection').textContent = '保存の保護: ' + (protectedStorage ? 'あり' : 'なし');
+}
+
+async function saveSelectedFile(track, file) {
+  const revision = track.revision;
+  track.ui.saveStatus.textContent = 'iPhone に保存中…';
+  try {
+    await openLibrary();
+    protectionRequest ??= (async () => {
+      if (await navigator.storage?.persisted?.()) return true;
+      return await navigator.storage?.persist?.();
+    })();
+    showProtection();
+    const id = await libraryTransaction(['songs', 'blobs'], 'readwrite', (transaction, result) => {
+      const songs = transaction.objectStore('songs');
+      const request = songs.index('file').getKey([file.name, file.size]);
+      request.onsuccess = () => {
+        if (request.result !== undefined) {
+          result(request.result);
+          return;
+        }
+        const id = globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random().toString(36).slice(2);
+        songs.add({ id, name: file.name, size: file.size, type: file.type, savedAt: Date.now() });
+        transaction.objectStore('blobs').add(file, id);
+        result(id);
+      };
+    });
+    if (track.revision === revision) {
+      if (deletingSongs.has(id)) throw new Error('Song is being deleted');
+      track.libraryId = id;
+      track.ui.saveStatus.textContent = '保存済み';
+      save();
+    }
+    refreshOpenLibrary();
+  } catch {
+    if (track.revision === revision) {
+      track.ui.saveStatus.textContent = '保存できませんでした（今回だけ再生できます）';
+    }
+  }
+}
+
+function readLibraryStore(store, read) {
+  return libraryTransaction([store], 'readonly', (transaction, result) => {
+    const request = read(transaction.objectStore(store));
+    request.onsuccess = () => result(request.result);
+  });
+}
+
+async function restoreTrack(track) {
+  const { libraryId, revision } = track;
+  try {
+    const song = await libraryTransaction(['songs', 'blobs'], 'readonly', (transaction, result) => {
+      const metadata = transaction.objectStore('songs').get(libraryId);
+      const audio = transaction.objectStore('blobs').get(libraryId);
+      audio.onsuccess = () => result({ metadata: metadata.result, blob: audio.result });
+    });
+    if (track.revision !== revision) return;
+    if (!song.metadata || !song.blob) {
+      report(track, missingSong);
+      return;
+    }
+    replaceFile(track, song.blob, song.metadata.name, libraryId);
+  } catch {
+    if (track.revision === revision) report(track, missingSong);
+  }
+}
+
+const formatMB = bytes => new Intl.NumberFormat('ja-JP', {
+  maximumFractionDigits: 2
+}).format(bytes / 1e6) + ' MB';
+
+const defaultTrack = () => tracks.find(track => track.ui && !track.url && !track.libraryId)
+  ?? tracks.find(track => !track.ui) ?? tracks[0];
+
+function updateLibraryTargets() {
+  for (const row of byId('libraryEntries').children) {
+    const select = row.querySelector('select');
+    const number = Number(select.value) || defaultTrack().number;
+    row.querySelector('.assignSong').textContent = 'トラック ' + number + ' に入れる';
+  }
+}
+
+function renderLibraryEntry(song) {
+  const row = document.createElement('div');
+  row.className = 'libraryEntry';
+  row.innerHTML = `
+    <p class="filename"></p>
+    <div class="row">
+      <select><option value="">割り当て先を自動で選ぶ</option></select>
+      <button class="assignSong" type="button">入れる</button>
+      <button class="deleteSong" type="button">削除</button>
+    </div>`;
+  row.querySelector('.filename').textContent = song.name + ' · ' + formatMB(song.size);
+  const select = row.querySelector('select');
+  select.setAttribute('aria-label', song.name + ' の割り当て先');
+  for (const track of tracks) select.add(new Option('トラック ' + track.number, track.number));
+  select.addEventListener('change', updateLibraryTargets);
+  const assign = row.querySelector('.assignSong');
+  assign.addEventListener('click', async () => {
+    const track = tracks[Number(select.value) - 1] ?? defaultTrack();
+    const revision = track.revision;
+    assign.disabled = true;
+    byId('libraryStatus').textContent = '';
+    try {
+      const blob = await readLibraryStore('blobs', store => store.get(song.id));
+      if (track.revision !== revision || deletingSongs.has(song.id)) return;
+      if (!blob) {
+        await refreshLibrary(missingSong);
+        return;
+      }
+      if (!track.ui) addTrack(track);
+      replaceFile(track, blob, song.name, song.id);
+    } catch {
+      byId('libraryStatus').textContent = '保存済みの曲を読み込めませんでした';
+    } finally {
+      assign.disabled = deletingSongs.has(song.id);
+    }
+  });
+  const remove = row.querySelector('.deleteSong');
+  remove.setAttribute('aria-label', song.name + ' を削除');
+  remove.addEventListener('click', async () => {
+    if (deletingSongs.has(song.id) || !window.confirm('「' + song.name + '」を削除しますか？')) return;
+    deletingSongs.add(song.id);
+    assign.disabled = remove.disabled = true;
+    let message = '';
+    try {
+      for (const track of tracks) {
+        if (track.libraryId === song.id) replaceFile(track, null);
+      }
+      await libraryTransaction(['songs', 'blobs'], 'readwrite', transaction => {
+        transaction.objectStore('songs').delete(song.id);
+        transaction.objectStore('blobs').delete(song.id);
+      });
+    } catch {
+      message = '削除できませんでした';
+    } finally {
+      deletingSongs.delete(song.id);
+      await refreshLibrary(message);
+    }
+  });
+  assign.disabled = remove.disabled = deletingSongs.has(song.id);
+  return row;
+}
+
+async function refreshLibrary(message = '') {
+  const revision = ++libraryRefresh;
+  const entries = byId('libraryEntries');
+  const total = byId('libraryTotal');
+  const usage = byId('libraryUsage');
+  const status = byId('libraryStatus');
+  try {
+    const songs = await readLibraryStore('songs', store => store.getAll());
+    if (revision !== libraryRefresh) return;
+    songs.sort((a, b) => b.savedAt - a.savedAt);
+    total.textContent = '合計 ' + formatMB(songs.reduce((sum, song) => sum + song.size, 0));
+    status.textContent = message || (songs.length ? '' : '保存済みの曲はありません');
+    entries.replaceChildren(...songs.map(renderLibraryEntry));
+    updateLibraryTargets();
+  } catch {
+    if (revision !== libraryRefresh) return;
+    entries.replaceChildren();
+    total.textContent = usage.textContent = '';
+    status.textContent = libraryUnavailable;
+    return;
+  }
+  try {
+    const estimate = await navigator.storage?.estimate?.();
+    if (revision !== libraryRefresh) return;
+    usage.textContent = Number.isFinite(estimate?.usage) && Number.isFinite(estimate?.quota)
+      ? '使用量 / 上限の目安: ' + formatMB(estimate.usage) + ' / ' + formatMB(estimate.quota) : '';
+  } catch {
+    if (revision === libraryRefresh) usage.textContent = '';
+  }
+}
+
+function refreshOpenLibrary() {
+  if (!byId('library').hidden) refreshLibrary();
+}
+
+byId('libraryButton').addEventListener('click', () => {
+  const library = byId('library');
+  library.hidden = !library.hidden;
+  byId('libraryButton').setAttribute('aria-expanded', String(!library.hidden));
+  refreshOpenLibrary();
+});
+
+const active = track => Boolean(track.media && !track.media.audio.paused && !track.media.audio.ended);
+const availableBands = () => mode === 'standard' ? standard : mode === 'light' ? light : [];
+
+function showControls() {
+  if (!byId('library').hidden) updateLibraryTargets();
+  const playing = tracks.some(active);
+  const direct = mode === 'direct';
+  byId('playAll').disabled = !tracks.some(track => track.url);
+  byId('pauseAll').disabled = !playing;
+  byId('mode').value = mode;
+  byId('mode').disabled = playing;
+  byId('modeNote').textContent = playing ? 'モードを変更するには、全体一時停止を押してください。' : modeNotes.get(mode);
+  byId('master').disabled = direct;
+  byId('directNote').hidden = !direct;
+  byId('add').disabled = tracks.every(track => track.ui);
+  for (const track of tracks) {
+    if (!track.ui) continue;
+    const { play, volume, eqButton, panel, directHint } = track.ui;
+    play.textContent = active(track) ? '一時停止' : '再生';
+    play.disabled = !track.url;
+    volume.disabled = direct;
+    directHint.hidden = !direct;
+    eqButton.textContent = openEQ === track ? 'EQ を閉じる' : 'EQ';
+    eqButton.setAttribute('aria-expanded', String(openEQ === track));
+    panel.hidden = openEQ !== track;
+  }
+  try {
+    if (mediaSession) mediaSession.playbackState = playing ? 'playing' : 'paused';
+  } catch {}
+}
+
+function report(track, message = '') {
+  track.ui.error.textContent = message ? 'トラック ' + track.number + '：' + message : '';
+}
+
+function applyVolume(track) {
+  const media = track.media;
+  if (!media) return;
+  if (media.gain) media.gain.gain.value = track.muted ? 0 : track.volume / 100;
+  media.audio.muted = mode === 'direct' && track.muted;
+}
+
+function routeEQ(track) {
+  const media = track.media;
+  if (!media?.source) return;
+  media.source.disconnect();
+  for (const filter of media.filters.values()) filter.disconnect();
+  const bands = track.eq ? availableBands() : [];
+  for (const band of media.filters.keys()) {
+    if (!bands.includes(band)) media.filters.delete(band);
+  }
+  let tail = media.source;
+  for (const band of bands) {
+    let filter = media.filters.get(band);
+    if (!filter) {
+      filter = context.createBiquadFilter();
+      filter.type = 'peaking';
+      filter.frequency.value = frequencies[band];
+      filter.Q.value = 1.4;
+      filter.gain.value = track.bands[band];
+      media.filters.set(band, filter);
+    }
+    tail.connect(filter);
+    tail = filter;
+  }
+  tail.connect(media.gain);
+}
+
+function restorePosition(media) {
+  const { audio, position } = media;
+  if (!position || !audio.readyState) return;
+  try {
+    audio.currentTime = Number.isFinite(audio.duration) ? Math.min(position, audio.duration) : position;
+  } catch {}
+  media.position = 0;
+}
+
+function makeMedia(track, position = 0) {
+  const audio = new Audio();
+  const events = new AbortController();
+  const media = track.media = { audio, events, position, filters: new Map(), attempt: null };
+  audio.preload = 'metadata';
+  audio.loop = track.loop;
+  applyVolume(track);
+  const listen = (name, handler) => audio.addEventListener(name, handler, { signal: events.signal });
+  listen('loadedmetadata', () => restorePosition(media));
+  listen('error', () => {
+    pauseTrack(track);
+    report(track, 'このファイルを読み込めません。別の音源を選んでください。');
+    showControls();
+  });
+  for (const event of ['play', 'pause', 'ended']) listen(event, showControls);
+  audio.src = track.url;
+}
+
+function disposeMedia(track) {
+  const media = track.media;
+  if (!media) return;
+  track.media = null;
+  media.events.abort();
+  media.audio.pause();
+  media.source?.disconnect();
+  for (const filter of media.filters.values()) filter.disconnect();
+  media.gain?.disconnect();
+  media.audio.removeAttribute('src');
+  media.audio.load();
+}
+
+function replaceFile(track, file, name = file?.name, libraryId = null) {
+  const url = file ? URL.createObjectURL(file) : null;
+  disposeMedia(track);
+  if (track.url) URL.revokeObjectURL(track.url);
+  track.url = url;
+  track.libraryId = libraryId;
+  track.revision++;
+  track.ui.saveStatus.textContent = libraryId ? '保存済み' : '';
+  track.ui.filename.textContent = file ? name : '音源未選択';
+  track.ui.fileText.textContent = file ? '差し替え' : 'ファイルを選ぶ';
+  report(track);
+  if (url) makeMedia(track);
+  if (openEQ === track) renderEQ(track);
+  showControls();
+  save();
+}
+
+function pauseTrack(track) {
+  if (!track.media) return;
+  track.media.attempt = null;
+  track.media.audio.pause();
+}
+
+function pauseAll() {
+  tracks.forEach(pauseTrack);
+  showControls();
+}
+
+function playTracks(selected) {
+  const ready = selected.filter(track => track.media);
+  if (!ready.length) return;
+  try {
+    const session = navigator.audioSession;
+    if (session && 'type' in session) session.type = 'playback';
+  } catch {}
+  let resume;
+  if (mode !== 'direct') {
+    try {
+      if (!Context) throw new Error('AudioContext');
+      if (!context) {
+        context = new Context();
+        masterGain = context.createGain();
+        masterGain.gain.value = masterVolume / 100;
+        masterGain.connect(context.destination);
+      }
+      if (context.state !== 'running') resume = context.resume();
+    } catch {
+      ready.forEach(track => report(track, 'Web Audio を開始できません。設定から直接再生を試してください。'));
+      return;
+    }
+  }
+
+  // resume() とすべての play() を同じ操作の中で要求する。
+  const attempts = [];
+  for (const track of ready) {
+    const media = track.media;
+    const audio = media.audio;
+    report(track);
+    const attempt = media.attempt = {};
+    attempts.push({ track, media, attempt });
+    const fail = () => {
+      if (track.media !== media || media.attempt !== attempt) return;
+      pauseTrack(track);
+      report(track, audio.error ? 'このファイルを再生できません。別の音源を選んでください。'
+        : '再生できませんでした。再生ボタンをもう一度押してください。');
+      showControls();
+    };
+    try {
+      if (mode !== 'direct' && !media.source) {
+        media.gain = context.createGain();
+        media.source = context.createMediaElementSource(audio);
+        media.gain.connect(masterGain);
+        applyVolume(track);
+        routeEQ(track);
+      }
+      restorePosition(media);
+      if (audio.ended || (Number.isFinite(audio.duration) && audio.currentTime >= audio.duration)) {
+        audio.currentTime = 0;
+      }
+      Promise.resolve(audio.play()).catch(fail);
+    } catch { fail(); }
+  }
+  if (resume) Promise.resolve(resume).catch(() => {
+    for (const { track, media, attempt } of attempts) {
+      if (track.media !== media || media.attempt !== attempt) continue;
+      pauseTrack(track);
+      report(track, '音声出力を開始できませんでした。画面の再生ボタンを押してください。');
+    }
+    showControls();
+  });
+  showControls();
+}
+
+function changeMode(next) {
+  if (tracks.some(active) || !modeNotes.has(next)) {
+    showControls();
+    return;
+  }
+  if (next === mode) return;
+  const recreate = next === 'direct' || mode === 'direct';
+  mode = next;
+  for (const track of tracks) {
+    if (!track.media) continue;
+    if (recreate) {
+      // MediaElementAudioSourceNode に関連付けた要素は直接再生に再利用しない。
+      const { audio, position: pendingPosition } = track.media;
+      const position = audio.ended ? 0 : pendingPosition || audio.currentTime;
+      disposeMedia(track);
+      makeMedia(track, position);
+    } else {
+      routeEQ(track);
+    }
+  }
+  if (mode === 'direct' && context) {
+    masterGain.disconnect();
+    context.close().catch(() => {});
+    context = masterGain = null;
+  }
+  if (openEQ) renderEQ(openEQ);
+  showControls();
+  save();
+}
+
+function setBand(track, index, value) {
+  track.bands[index] = value;
+  const filter = track.media?.filters.get(index);
+  if (filter) filter.gain.value = value;
+}
+
+function renderEQ(track) {
+  const { panel, filename } = track.ui;
+  const bands = availableBands();
+  panel.querySelector('h3').textContent = 'トラック ' + track.number + ' の EQ · ' + filename.textContent;
+  const toggle = panel.querySelector('input');
+  toggle.checked = track.eq;
+  toggle.disabled = !bands.length;
+  panel.querySelector('button').disabled = !bands.length || !track.eq;
+  panel.querySelector('p').textContent = !bands.length ? modeNotes.get(mode)
+    : !track.eq ? 'このトラックの EQ はオフです。オンにすると調整できます。'
+    : mode === 'light' ? modeNotes.get(mode) : '';
+  const rows = panel.querySelector('.bands');
+  rows.replaceChildren();
+  for (const index of bands) {
+    const hz = frequencies[index];
+    const frequency = hz >= 1000 ? hz / 1000 + ' kHz' : hz + ' Hz';
+    const row = document.createElement('label');
+    row.className = 'band';
+    row.innerHTML = '<span>' + frequency + '</span><input type="range" min="-12" max="12"><output></output>';
+    const slider = row.querySelector('input');
+    const value = row.querySelector('output');
+    slider.setAttribute('aria-label', frequency);
+    slider.disabled = !track.eq;
+    slider.value = track.bands[index];
+    const showValue = () => { value.textContent = (Number(slider.value) > 0 ? '+' : '') + slider.value + ' dB'; };
+    slider.addEventListener('input', () => {
+      setBand(track, index, Number(slider.value));
+      showValue();
+      save();
+    });
+    showValue();
+    rows.append(row);
+  }
+}
+
+function addTrack(track) {
+  const card = document.createElement('section');
+  card.setAttribute('aria-labelledby', 'title-' + track.number);
+  card.innerHTML = `
+    <h2 id="title-${track.number}">トラック ${track.number}</h2>
+    <p class="filename">音源未選択</p>
+    <div class="row">
+      <button class="play primary" type="button">再生</button>
+      <button class="mute" type="button" aria-pressed="false">ミュート</button>
+      <button class="eqButton" type="button" aria-controls="eq-${track.number}">EQ</button>
+    </div>
+    <label class="level">音量<input class="volume" type="range" min="0" max="100"><output></output></label>
+    <p class="note directHint" hidden>直接再生中は端末側で音量を調整してください。</p>
+    <p class="error" role="status"></p>
+    <p class="note saveStatus" role="status"></p>
+    <label class="file"><span>ファイルを選ぶ</span><input type="file" aria-label="トラック ${track.number} のファイル選択・差し替え"></label>
+    <details><summary>トラック操作</summary>
+      <div class="row">
+        <label class="check"><input class="loop" type="checkbox" checked>ループ</label>
+        <button class="remove" type="button">トラックを削除</button>
+      </div>
+    </details>
+    <div class="eq" id="eq-${track.number}" hidden>
+      <h3></h3>
+      <div class="row">
+        <label class="check"><input type="checkbox">EQ オン</label>
+        <button type="button">フラットに戻す</button>
+      </div>
+      <p class="note"></p>
+      <div class="bands"></div>
+    </div>`;
+  const find = selector => card.querySelector(selector);
+  const ui = track.ui = {
+    card, filename: find('.filename'), error: find('.error'), fileText: find('.file span'),
+    saveStatus: find('.saveStatus'),
+    play: find('.play'), volume: find('.volume'), eqButton: find('.eqButton'),
+    panel: find('.eq'), directHint: find('.directHint')
+  };
+  const fileInput = find('input[type=file]');
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      replaceFile(track, file);
+      saveSelectedFile(track, file);
+    }
+    catch { report(track, 'ファイルを開けませんでした。選び直してください。'); }
+  });
+  ui.play.addEventListener('click', () => {
+    if (active(track)) pauseTrack(track);
+    else {
+      userStarted = true;
+      playTracks([track]);
+    }
+    showControls();
+  });
+  const mute = find('.mute');
+  mute.addEventListener('click', () => {
+    track.muted = !track.muted;
+    mute.setAttribute('aria-pressed', String(track.muted));
+    applyVolume(track);
+  });
+  const volumeValue = find('output');
+  ui.volume.value = track.volume;
+  volumeValue.textContent = track.volume + '%';
+  ui.volume.addEventListener('input', () => {
+    track.volume = Number(ui.volume.value);
+    volumeValue.textContent = track.volume + '%';
+    applyVolume(track);
+    save();
+  });
+  const loop = find('.loop');
+  loop.addEventListener('change', () => {
+    track.loop = loop.checked;
+    if (track.media) track.media.audio.loop = track.loop;
+  });
+  find('.remove').addEventListener('click', () => {
+    if (openEQ === track) openEQ = null;
+    replaceFile(track, null);
+    card.remove();
+    track.ui = null;
+    track.muted = false;
+    track.loop = true;
+    if (!tracks.some(item => item.ui)) addTrack(tracks[0]);
+    showControls();
+  });
+  ui.eqButton.addEventListener('click', () => {
+    openEQ = openEQ === track ? null : track;
+    if (openEQ) renderEQ(openEQ);
+    showControls();
+  });
+  const eqToggle = ui.panel.querySelector('input');
+  eqToggle.addEventListener('change', () => {
+    track.eq = eqToggle.checked;
+    routeEQ(track);
+    renderEQ(track);
+    save();
+  });
+  ui.panel.querySelector('button').addEventListener('click', () => {
+    for (const band of availableBands()) setBand(track, band, 0);
+    renderEQ(track);
+    save();
+  });
+  const nextCard = tracks.slice(track.number).find(item => item.ui)?.ui.card;
+  byId('tracks').insertBefore(card, nextCard ?? null);
+}
+
+byId('settingsButton').addEventListener('click', () => {
+  const settings = byId('settings');
+  settings.hidden = !settings.hidden;
+  byId('settingsButton').setAttribute('aria-expanded', String(!settings.hidden));
+  if (!settings.hidden) showProtection();
+});
+byId('mode').addEventListener('change', event => changeMode(event.target.value));
+byId('add').addEventListener('click', () => {
+  const slot = tracks.find(track => !track.ui);
+  if (slot) addTrack(slot);
+  showControls();
+});
+byId('master').value = masterVolume;
+byId('masterValue').textContent = masterVolume + '%';
+byId('master').addEventListener('input', event => {
+  masterVolume = Number(event.target.value);
+  byId('masterValue').textContent = masterVolume + '%';
+  if (masterGain) masterGain.gain.value = masterVolume / 100;
+  save();
+});
+byId('playAll').addEventListener('click', () => {
+  userStarted = true;
+  playTracks(tracks);
+});
+byId('pauseAll').addEventListener('click', pauseAll);
+if (mediaSession) {
+  for (const [action, handler] of [['play', () => { if (userStarted) playTracks(tracks); }], ['pause', pauseAll]]) {
+    try { mediaSession.setActionHandler(action, handler); } catch {}
+  }
+}
+const remembered = tracks.filter(track => track.libraryId);
+for (const track of remembered.length ? remembered : [tracks[0]]) addTrack(track);
+for (const track of remembered) restoreTrack(track);
+showControls();
+</script>
+</body>
+</html>

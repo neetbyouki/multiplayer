@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-eabNPScGlJ7/6dl+h9fHWfapYDPMB45P/GA4tjWWHDk=' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com; media-src blob:; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Google Drive 音声読み込み試験</title>
+  <style>
+    body { max-width: 52rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; overflow-wrap: anywhere; }
+    section { border-top: 1px solid #aaa; margin-top: 1.5rem; }
+    label { display: block; margin: .75rem 0; }
+    input { display: block; box-sizing: border-box; width: 100%; max-width: 36rem; }
+    button, input { font: inherit; }
+    button { margin: .25rem .5rem .25rem 0; }
+    ul { padding-inline-start: 1.4rem; }
+    audio { width: 100%; max-width: 28rem; }
+  </style>
+</head>
+<body>
+  <h1>Google Drive 音声読み込み試験</h1>
+  <p>オリジン <code id="origin"></code> ／ iframe 内 <code id="iframe"></code> ／ GIS <strong id="gis">読み込み中</strong></p>
+  <label>OAuth クライアント ID <input id="client-id" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+  <label>Drive フォルダ ID または URL <input id="folder" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+  <button id="connect" type="button" disabled>Google Drive に接続</button>
+  <p id="drive-status" role="status"></p>
+  <section id="remote" hidden>
+    <h2>Drive の曲</h2>
+    <ul id="files"></ul>
+    <button id="next" type="button" hidden>次のページ</button>
+  </section>
+  <section>
+    <h2>この端末に保存済みの曲</h2>
+    <ul id="saved"></ul>
+    <p id="local-status" role="status"></p>
+    <p id="playing" hidden></p>
+    <audio id="player" controls hidden></audio>
+  </section>
+  <section>
+    <h2>ブラウザーのストレージ</h2>
+    <p id="estimate"></p>
+    <button id="persist" type="button">永続ストレージを申請</button>
+    <p id="persist-status" role="status"></p>
+  </section>
+  <script>
+    (() => {
+      'use strict';
+
+      const byId = (id) => document.getElementById(id);
+      const clientInput = byId('client-id');
+      const folderInput = byId('folder');
+      const connect = byId('connect');
+      const status = byId('drive-status');
+      const remote = byId('remote');
+      const files = byId('files');
+      const next = byId('next');
+      const saved = byId('saved');
+      const localStatus = byId('local-status');
+      const player = byId('player');
+      const playing = byId('playing');
+      const scope = 'https://www.googleapis.com/auth/drive.readonly';
+      const filesUrl = 'https://www.googleapis.com/drive/v3/files';
+      const number = new Intl.NumberFormat('ja-JP');
+      const elapsed = (start) => ((performance.now() - start) / 1000).toFixed(2) + ' 秒';
+      const bytes = (size) => number.format(size) + ' バイト';
+      let token = '';
+      let folderId = '';
+      let nextPageToken = '';
+      let gisReady = false;
+      let driveBusy = false;
+      let dbPromise;
+      let savedRevision = 0;
+      let playingId;
+      let playingUrl;
+
+      byId('origin').textContent = location.origin;
+      byId('iframe').textContent = String(window.self !== window.top);
+      for (const input of [clientInput, folderInput]) {
+        const key = 'drive-probe:' + input.id;
+        try {
+          input.value = localStorage.getItem(key) ?? '';
+        } catch {
+          // The probe also works when settings storage is unavailable.
+        }
+        input.addEventListener('change', () => {
+          try {
+            localStorage.setItem(key, input.value.trim());
+          } catch {
+            // Settings remain available in the input for this visit.
+          }
+        });
+      }
+
+      function parseFolder(value) {
+        if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
+        try {
+          const url = new URL(value);
+          if (url.origin === 'https://drive.google.com') {
+            return url.pathname.match(/^\/(?:drive\/(?:u\/\d+\/)?)?folders\/([A-Za-z0-9_-]+)\/?$/)?.[1];
+          }
+        } catch {
+          // Invalid folder input is reported before authorization.
+        }
+      }
+
+      function updateDriveControls(busy) {
+        driveBusy = busy;
+        connect.disabled = !gisReady || busy;
+        clientInput.disabled = folderInput.disabled = busy;
+        for (const button of remote.querySelectorAll('button')) button.disabled = busy;
+      }
+
+      const gis = document.createElement('script');
+      gis.src = 'https://accounts.google.com/gsi/client';
+      function reportGis(loaded) {
+        gisReady = loaded && typeof window.google?.accounts?.oauth2?.initTokenClient === 'function';
+        byId('gis').textContent = gisReady ? '読み込み成功' : '読み込み失敗';
+        updateDriveControls(false);
+      }
+      gis.addEventListener('load', () => reportGis(true));
+      gis.addEventListener('error', () => reportGis(false));
+      document.head.append(gis);
+
+      connect.addEventListener('click', () => {
+        const clientId = clientInput.value.trim();
+        const targetFolder = parseFolder(folderInput.value.trim());
+        if (!clientId || !targetFolder) {
+          status.textContent = 'OAuth クライアント ID と有効な Drive フォルダ ID または URL を入力してください。';
+          return;
+        }
+
+        const start = performance.now();
+        updateDriveControls(true);
+        status.textContent = 'Google の認可を待っています。';
+        function authFailure(message) {
+          status.textContent = message + '（' + elapsed(start) + '）';
+          updateDriveControls(false);
+        }
+        try {
+          const client = window.google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope,
+            include_granted_scopes: false,
+            callback(response) {
+              if (response.error || !response.access_token) {
+                authFailure(response.error === 'access_denied'
+                  ? 'Google の認可が拒否されました。' : 'Google の認可に失敗しました。');
+                return;
+              }
+              token = response.access_token;
+              folderId = targetFolder;
+              connect.textContent = 'Google Drive に接続';
+              files.replaceChildren();
+              remote.hidden = true;
+              next.hidden = true;
+              void runDrive('一覧取得', () => listFiles(''));
+            },
+            error_callback(error) {
+              const messages = {
+                popup_closed: 'ポップアップが閉じられました。',
+                popup_failed_to_open: 'ポップアップを開けませんでした。'
+              };
+              authFailure(messages[error.type] ?? 'Google の認可に失敗しました。');
+            }
+          });
+          client.requestAccessToken();
+        } catch {
+          authFailure('Google の認可を開始できませんでした。');
+        }
+      });
+
+      class ProbeError extends Error {}
+
+      async function runDrive(label, action) {
+        const start = performance.now();
+        updateDriveControls(true);
+        status.textContent = label + '中…';
+        try {
+          status.textContent = await action(start) + '（' + elapsed(start) + '）';
+        } catch (error) {
+          const message = error instanceof ProbeError ? error.message : '通信または応答の読み取りに失敗しました。';
+          status.textContent = label + '失敗。' + message + '（' + elapsed(start) + '）';
+        } finally {
+          updateDriveControls(false);
+        }
+      }
+
+      async function driveFetch(url, range) {
+        const headers = { Authorization: 'Bearer ' + token };
+        if (range) headers.Range = range;
+        const response = await fetch(url, { headers, credentials: 'omit', cache: 'no-store', redirect: 'error' });
+        if (response.status === 401) {
+          token = '';
+          files.replaceChildren();
+          nextPageToken = '';
+          remote.hidden = true;
+          connect.textContent = 'Google Drive に再接続';
+          throw new ProbeError('トークン期限切れまたは無効（HTTP 401）。再接続してください。');
+        }
+        if (!response.ok && !range) throw await apiError(response);
+        return response;
+      }
+
+      async function apiError(response) {
+        const body = await response.json().catch(() => null);
+        const reason = body?.error?.errors?.[0]?.reason ?? body?.error?.status;
+        const safeReason = typeof reason === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(reason) && !reason.includes(token)
+          ? ' ／ ' + reason : '';
+        return new ProbeError('API エラー HTTP ' + response.status + safeReason);
+      }
+
+      function makeButton(label, action) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', action);
+        return button;
+      }
+
+      async function listFiles(pageToken) {
+        const url = new URL(filesUrl);
+        url.searchParams.set('q', `'${folderId}' in parents and trashed = false and mimeType contains 'audio/'`);
+        url.searchParams.set('fields', 'nextPageToken,files(id,name,size,mimeType,modifiedTime,md5Checksum)');
+        url.searchParams.set('pageSize', '20');
+        if (pageToken) url.searchParams.set('pageToken', pageToken);
+        const data = await (await driveFetch(url)).json();
+        const rows = (data.files ?? []).filter((file) => file.mimeType?.startsWith('audio/')).map((file) => {
+          const row = document.createElement('li');
+          const name = document.createElement('span');
+          name.textContent = file.name;
+          const controls = document.createElement('div');
+          controls.append(
+            makeButton('取得して保存', () => runDrive('取得・保存', (start) => download(file, start))),
+            makeButton('Range を確認', () => runDrive('Range 確認', () => checkRange(file)))
+          );
+          row.append(name, controls);
+          return row;
+        });
+        files.replaceChildren(...rows);
+        nextPageToken = data.nextPageToken ?? '';
+        next.hidden = !nextPageToken;
+        remote.hidden = false;
+        return 'このページの曲 ' + rows.length + ' 件';
+      }
+
+      next.addEventListener('click', () => {
+        if (!driveBusy && nextPageToken) void runDrive('一覧取得', () => listFiles(nextPageToken));
+      });
+
+      function mediaUrl(id) {
+        return filesUrl + '/' + encodeURIComponent(id) + '?alt=media';
+      }
+
+      async function download(file, start) {
+        const response = await driveFetch(mediaUrl(file.id));
+        const reader = response.body.getReader();
+        const chunks = [];
+        const size = Number(file.size);
+        let received = 0;
+        function progress() {
+          const ratio = size > 0 ? ' ／ ' + (received / size * 100).toFixed(1) + '%' : '';
+          return '受信 ' + bytes(received) + ratio;
+        }
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+            status.textContent = progress() + '（' + elapsed(start) + '）';
+          }
+        } finally {
+          reader.releaseLock();
+        }
+
+        try {
+          const blob = new Blob(chunks, { type: file.mimeType });
+          await transact('readwrite', (store) => store.put({ ...file, blob }));
+        } catch (error) {
+          throw new ProbeError(storageFailure('保存', error));
+        }
+        await refreshSaved();
+        void refreshEstimate();
+        return '保存完了 ／ ' + progress();
+      }
+
+      async function checkRange(file) {
+        const response = await driveFetch(mediaUrl(file.id), 'bytes=0-1048575');
+        const contentRange = response.headers.get('Content-Range') ?? '取得できません';
+        const result = 'HTTP ' + response.status + ' ／ Content-Range ' + contentRange;
+        if (!response.ok) {
+          const error = await apiError(response);
+          throw new ProbeError(error.message + ' ／ Content-Range ' + contentRange + ' ／ 分割不可');
+        }
+        // Headers suffice for this probe, including when Drive sends a full response.
+        await response.body?.cancel().catch(() => {});
+        return response.status === 206 ? result : result + ' ／ 分割不可';
+      }
+
+      function openDatabase() {
+        if (!dbPromise) {
+          dbPromise = new Promise((resolve, reject) => {
+            const request = indexedDB.open('multiplayer-probe-v1', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('tracks', { keyPath: 'id' });
+            request.onsuccess = () => {
+              const db = request.result;
+              db.onversionchange = () => {
+                db.close();
+                dbPromise = undefined;
+              };
+              resolve(db);
+            };
+            request.onerror = () => reject(request.error);
+          }).catch((error) => {
+            dbPromise = undefined;
+            throw error;
+          });
+        }
+        return dbPromise;
+      }
+
+      async function transact(mode, operation) {
+        const db = await openDatabase();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction('tracks', mode);
+          const request = operation(tx.objectStore('tracks'));
+          tx.oncomplete = () => resolve(request.result);
+          tx.onabort = () => reject(request.error ?? tx.error);
+        });
+      }
+
+      function storageFailure(action, error) {
+        return action + 'に失敗しました。' + (error?.name === 'QuotaExceededError' ? '容量不足です。' : '');
+      }
+
+      async function refreshSaved() {
+        const revision = ++savedRevision;
+        try {
+          const tracks = await transact('readonly', (store) => store.getAll());
+          if (revision !== savedRevision) return;
+          const rows = tracks.map((track) => {
+            const row = document.createElement('li');
+            const name = document.createElement('span');
+            name.textContent = track.name + ' ／ ' + bytes(track.blob.size) + ' ';
+            const remove = makeButton('削除', async () => {
+              remove.disabled = true;
+              try {
+                await transact('readwrite', (store) => store.delete(track.id));
+                if (playingId === track.id) stopPlayback();
+                await refreshSaved();
+                void refreshEstimate();
+              } catch (error) {
+                localStatus.textContent = storageFailure('削除', error);
+                remove.disabled = false;
+              }
+            });
+            row.append(name, makeButton('再生', () => playTrack(track)), remove);
+            return row;
+          });
+          saved.replaceChildren(...rows);
+          localStatus.textContent = rows.length ? '' : '保存済みの曲はありません。';
+        } catch (error) {
+          if (revision === savedRevision) localStatus.textContent = storageFailure('保存済み一覧の読み込み', error);
+        }
+      }
+
+      function stopPlayback() {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+        if (playingUrl) URL.revokeObjectURL(playingUrl);
+        playingUrl = playingId = undefined;
+        player.hidden = playing.hidden = true;
+      }
+
+      function playTrack(track) {
+        try {
+          stopPlayback();
+          playingUrl = URL.createObjectURL(track.blob);
+          playingId = track.id;
+          player.src = playingUrl;
+          playing.textContent = track.name;
+          player.hidden = playing.hidden = false;
+          const source = playingUrl;
+          player.play().catch(() => {
+            if (source === playingUrl) localStatus.textContent = '再生できませんでした。';
+          });
+        } catch {
+          localStatus.textContent = '再生できませんでした。';
+        }
+      }
+
+      async function refreshEstimate() {
+        try {
+          const { usage, quota } = await navigator.storage.estimate();
+          byId('estimate').textContent = '使用量 ' + bytes(usage) + ' ／ 上限 ' + bytes(quota);
+        } catch {
+          byId('estimate').textContent = 'ストレージ容量を取得できません。';
+        }
+      }
+
+      const persist = byId('persist');
+      const persistStatus = byId('persist-status');
+      persistStatus.textContent = typeof navigator.storage?.persist === 'function'
+        ? '永続ストレージは未申請です。' : '永続ストレージ申請に未対応です。';
+      persist.disabled = typeof navigator.storage?.persist !== 'function';
+      persist.addEventListener('click', async () => {
+        persist.disabled = true;
+        try {
+          const granted = await navigator.storage.persist();
+          persistStatus.textContent = '永続ストレージ申請の結果 ' + (granted ? '許可' : '不許可');
+        } catch {
+          persistStatus.textContent = '永続ストレージ申請に失敗しました。';
+        } finally {
+          persist.disabled = false;
+          void refreshEstimate();
+        }
+      });
+
+      void refreshSaved();
+      void refreshEstimate();
+    })();
+  </script>
+</body>
+</html>
