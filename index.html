@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/style; media-src blob:; img-src data:; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com; base-uri &#39;none&#39;; form-action &#39;none&#39;">
 <link rel="icon" href="data:,">
 <title>MultiPlayer</title>
 <style>
@@ -45,6 +45,8 @@ select { max-width:100%; }
 .libraryEntry { border-top:1px solid var(--line); padding-block:8px; }
 .libraryEntry .row { margin-top:6px; }
 .saveStatus:empty { display:none; }
+#driveSettings label { display:grid; gap:4px; margin-top:7px; }
+#driveSettings input { min-height:44px; min-width:0; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); }
 </style>
 </head>
 <body>
@@ -76,8 +78,24 @@ select { max-width:100%; }
     </label>
     <p id="modeNote" class="note"></p>
     <p id="protection" class="note">保存の保護: なし</p>
+    <div id="driveSettings">
+      <h3>Google Drive</h3>
+      <label>OAuth クライアント ID
+        <input id="driveClientId" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <label>フォルダ ID または URL
+        <input id="driveFolder" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+    </div>
   </aside>
   <aside id="library" aria-labelledby="libraryTitle" hidden>
+    <section aria-labelledby="driveTitle">
+      <h2 id="driveTitle">Google Drive の曲</h2>
+      <button id="driveConnect" type="button">Google Drive に接続</button>
+      <p id="driveStatus" class="note" role="status"></p>
+      <div id="driveEntries" hidden></div>
+      <button id="driveNext" type="button" hidden>次の曲を表示</button>
+    </section>
     <h2 id="libraryTitle">保存済みの曲</h2>
     <p id="libraryTotal" class="note"></p>
     <p id="libraryUsage" class="note"></p>
@@ -155,12 +173,15 @@ let libraryRefresh = 0;
 function openLibrary() {
   if (!libraryDatabase) {
     libraryDatabase = new Promise((resolve, reject) => {
-      const request = indexedDB.open('multiplayer-library-v1', 1);
-      request.onupgradeneeded = () => {
+      const request = indexedDB.open("multiplayer-library-v1", 2);
+      request.onupgradeneeded = event => {
         const db = request.result;
-        const songs = db.createObjectStore('songs', { keyPath: 'id' });
-        songs.createIndex('file', ['name', 'size'], { unique: true });
-        db.createObjectStore('blobs');
+        const songs = event.oldVersion
+          ? request.transaction.objectStore("songs")
+          : db.createObjectStore("songs", { keyPath: "id" });
+        if (event.oldVersion) songs.deleteIndex("file");
+        else db.createObjectStore("blobs");
+        songs.createIndex("file", ["name", "size"]);
       };
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('IndexedDB blocked'));
@@ -198,17 +219,14 @@ async function saveSelectedFile(track, file) {
   track.ui.saveStatus.textContent = 'iPhone に保存中…';
   try {
     await openLibrary();
-    protectionRequest ??= (async () => {
-      if (await navigator.storage?.persisted?.()) return true;
-      return await navigator.storage?.persist?.();
-    })();
-    showProtection();
+    requestLibraryProtection();
     const id = await libraryTransaction(['songs', 'blobs'], 'readwrite', (transaction, result) => {
       const songs = transaction.objectStore('songs');
-      const request = songs.index('file').getKey([file.name, file.size]);
+      const request = songs.index("file").getAll([file.name, file.size]);
       request.onsuccess = () => {
-        if (request.result !== undefined) {
-          result(request.result);
+        const savedFile = request.result.find(song => !song.driveId);
+        if (savedFile) {
+          result(savedFile.id);
           return;
         }
         const id = globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -229,6 +247,14 @@ async function saveSelectedFile(track, file) {
       track.ui.saveStatus.textContent = '保存できませんでした（今回だけ再生できます）';
     }
   }
+}
+
+function requestLibraryProtection() {
+  protectionRequest ??= (async () => {
+    if (await navigator.storage?.persisted?.()) return true;
+    return await navigator.storage?.persist?.();
+  })();
+  showProtection();
 }
 
 function readLibraryStore(store, read) {
@@ -265,14 +291,14 @@ const defaultTrack = () => tracks.find(track => track.ui && !track.url && !track
   ?? tracks.find(track => !track.ui) ?? tracks[0];
 
 function updateLibraryTargets() {
-  for (const row of byId('libraryEntries').children) {
-    const select = row.querySelector('select');
+  for (const assign of byId("library").querySelectorAll(".assignSong")) {
+    const select = assign.parentElement.querySelector("select");
     const number = Number(select.value) || defaultTrack().number;
-    row.querySelector('.assignSong').textContent = 'トラック ' + number + ' に入れる';
+    assign.textContent = "トラック " + number + " に入れる";
   }
 }
 
-function renderLibraryEntry(song) {
+function renderLibraryEntry(song, allowDelete = true) {
   const row = document.createElement('div');
   row.className = 'libraryEntry';
   row.innerHTML = `
@@ -308,7 +334,12 @@ function renderLibraryEntry(song) {
       assign.disabled = deletingSongs.has(song.id);
     }
   });
-  const remove = row.querySelector('.deleteSong');
+  const remove = row.querySelector(".deleteSong");
+  if (!allowDelete) {
+    remove.remove();
+    assign.disabled = deletingSongs.has(song.id);
+    return row;
+  }
   remove.setAttribute('aria-label', song.name + ' を削除');
   remove.addEventListener('click', async () => {
     if (deletingSongs.has(song.id) || !window.confirm('「' + song.name + '」を削除しますか？')) return;
@@ -346,11 +377,13 @@ async function refreshLibrary(message = '') {
     songs.sort((a, b) => b.savedAt - a.savedAt);
     total.textContent = '合計 ' + formatMB(songs.reduce((sum, song) => sum + song.size, 0));
     status.textContent = message || (songs.length ? '' : '保存済みの曲はありません');
-    entries.replaceChildren(...songs.map(renderLibraryEntry));
+    entries.replaceChildren(...songs.map(song => renderLibraryEntry(song)));
+    renderDriveEntries(songs);
     updateLibraryTargets();
   } catch {
     if (revision !== libraryRefresh) return;
     entries.replaceChildren();
+    renderDriveEntries([]);
     total.textContent = usage.textContent = '';
     status.textContent = libraryUnavailable;
     return;
@@ -375,6 +408,353 @@ byId('libraryButton').addEventListener('click', () => {
   byId('libraryButton').setAttribute('aria-expanded', String(!library.hidden));
   refreshOpenLibrary();
 });
+
+const driveApi = "https://www.googleapis.com/drive/v3/files";
+const driveScope = "https://www.googleapis.com/auth/drive.readonly";
+const driveConnect = byId("driveConnect");
+const driveStatus = byId("driveStatus");
+const driveEntries = byId("driveEntries");
+const driveNext = byId("driveNext");
+const driveClientId = byId("driveClientId");
+const driveFolder = byId("driveFolder");
+const driveFailures = new Set();
+let driveToken = "";
+let driveExpiresAt = Infinity;
+let driveFolderId = "";
+let driveFiles = [];
+let drivePageToken = "";
+let driveListLoaded = false;
+let driveSaved = new Map();
+let driveBusy = false;
+let driveDownloadId = "";
+let driveProgress = "";
+let driveProgressLabel;
+let gisLoading = false;
+
+for (const [input, probeKey] of [[driveClientId, "client-id"], [driveFolder, "folder"]]) {
+  const key = "multiplayer:" + input.id;
+  try {
+    input.value = localStorage.getItem(key) ?? localStorage.getItem("drive-probe:" + probeKey) ?? "";
+  } catch {
+    storageDenied();
+  }
+  input.addEventListener("change", () => {
+    try {
+      localStorage.setItem(key, input.value.trim());
+    } catch {
+      storageDenied();
+    }
+    resetDrive();
+    driveStatus.textContent = "";
+  });
+}
+
+function parseDriveFolder(value) {
+  if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://drive.google.com") {
+      return url.pathname.match(/^\/(?:drive\/(?:u\/\d+\/)?)?folders\/([A-Za-z0-9_-]+)\/?$/)?.[1];
+    }
+  } catch {}
+}
+
+function setDriveBusy(busy) {
+  driveBusy = busy;
+  driveConnect.disabled = driveNext.disabled = driveClientId.disabled = driveFolder.disabled = busy;
+}
+
+function resetDrive(reconnect = false) {
+  driveToken = "";
+  driveExpiresAt = Infinity;
+  driveFiles = [];
+  drivePageToken = "";
+  driveListLoaded = false;
+  driveFailures.clear();
+  driveConnect.textContent = reconnect ? "Google Drive に再接続" : "Google Drive に接続";
+  renderDriveEntries();
+}
+
+function loadDriveGis() {
+  if (gisLoading) return;
+  gisLoading = true;
+  const script = document.createElement("script");
+  script.src = "https://accounts.google.com/gsi/client";
+  script.onload = () => {
+    gisLoading = false;
+    if (driveStatus.dataset.loading) driveStatus.textContent = "";
+    delete driveStatus.dataset.loading;
+  };
+  script.onerror = () => {
+    gisLoading = false;
+    if (driveStatus.dataset.loading) driveStatus.textContent = "Google の接続機能を読み込めませんでした。接続ボタンで再試行できます。";
+    delete driveStatus.dataset.loading;
+    script.remove();
+  };
+  document.head.append(script);
+}
+loadDriveGis();
+
+driveConnect.addEventListener("click", () => {
+  if (driveBusy) return;
+  const clientId = driveClientId.value.trim();
+  const folderId = parseDriveFolder(driveFolder.value.trim());
+  if (!clientId || !folderId) {
+    driveStatus.textContent = "設定で OAuth クライアント ID と有効なフォルダ ID または URL を入力してください。";
+    return;
+  }
+  const oauth = window.google?.accounts?.oauth2;
+  if (typeof oauth?.initTokenClient !== "function") {
+    driveStatus.textContent = "Google の接続機能を読み込んでいます。読み込み後にもう一度接続してください。";
+    driveStatus.dataset.loading = "true";
+    loadDriveGis();
+    return;
+  }
+  setDriveBusy(true);
+  driveStatus.textContent = "Google の認可を待っています。";
+  const failure = message => {
+    driveStatus.textContent = message;
+    setDriveBusy(false);
+  };
+  try {
+    const client = oauth.initTokenClient({
+      client_id: clientId,
+      scope: driveScope,
+      include_granted_scopes: false,
+      callback(response) {
+        if (response.error || !response.access_token) {
+          failure(response.error === "access_denied"
+            ? "Google の認可が拒否されました。" : "Google の認可に失敗しました。");
+          return;
+        }
+        driveToken = response.access_token;
+        const lifetime = Number(response.expires_in);
+        if (lifetime > 0) driveExpiresAt = Date.now() + lifetime * 1000;
+        driveFolderId = folderId;
+        renderDriveEntries();
+        void listDriveFiles();
+      },
+      error_callback(error) {
+        const messages = new Map([
+          ["popup_closed", "ポップアップが閉じられました。"],
+          ["popup_failed_to_open", "ポップアップを開けませんでした。"]
+        ]);
+        failure(messages.get(error.type) ?? "Google の認可に失敗しました。");
+      }
+    });
+    client.requestAccessToken();
+  } catch {
+    failure("Google の認可を開始できませんでした。");
+  }
+});
+
+class DriveError extends Error {}
+
+async function driveFetch(url) {
+  if (Date.now() >= driveExpiresAt) {
+    resetDrive(true);
+    throw new DriveError("Google の接続期限が切れました。再接続してください。");
+  }
+  const response = await fetch(url, {
+    headers: { Authorization: "Bearer " + driveToken },
+    credentials: "omit", cache: "no-store", redirect: "error"
+  });
+  if (response.status === 401) {
+    resetDrive(true);
+    throw new DriveError("Google の接続が切れました（HTTP 401）。再接続してください。");
+  }
+  if (!response.ok) throw new DriveError("Google Drive API エラー（HTTP " + response.status + "）。");
+  return response;
+}
+
+async function runDrive(label, action) {
+  setDriveBusy(true);
+  driveStatus.textContent = label + "中…";
+  try {
+    driveStatus.textContent = await action();
+  } catch (error) {
+    driveStatus.textContent = label + "に失敗しました。" + (error instanceof DriveError
+      ? error.message : "通信または応答の読み取りに失敗しました。");
+  } finally {
+    setDriveBusy(false);
+  }
+}
+
+function listDriveFiles(pageToken = "") {
+  return runDrive("一覧の取得", async () => {
+    const url = new URL(driveApi);
+    const quote = "\u0027";
+    url.searchParams.set("q", quote + driveFolderId + quote
+      + " in parents and trashed = false and mimeType contains " + quote + "audio/" + quote);
+    url.searchParams.set("fields", "nextPageToken,files(id,name,size,mimeType,modifiedTime,md5Checksum)");
+    url.searchParams.set("pageSize", "100");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const data = await (await driveFetch(url)).json();
+    const files = (data.files ?? []).filter(file => file.mimeType?.startsWith("audio/"));
+    const byDriveId = new Map(driveFiles.map(file => [file.id, file]));
+    for (const file of files) byDriveId.set(file.id, file);
+    driveFiles = [...byDriveId.values()];
+    drivePageToken = data.nextPageToken ?? "";
+    driveListLoaded = true;
+    renderDriveEntries();
+    return driveFiles.length || drivePageToken ? "" : "このフォルダに曲がありません。";
+  });
+}
+
+driveNext.addEventListener("click", () => {
+  if (!driveBusy && driveToken) void listDriveFiles(drivePageToken);
+});
+
+function driveHasUpdate(file, song) {
+  return Date.parse(file.modifiedTime) > Date.parse(song.modifiedTime);
+}
+
+function renderDriveEntries(songs) {
+  if (songs) driveSaved = new Map(songs.filter(song => song.driveId).map(song => [song.driveId, song]));
+  driveConnect.hidden = Boolean(driveToken);
+  driveEntries.hidden = !driveToken;
+  driveNext.hidden = !driveToken || (driveListLoaded && !drivePageToken);
+  driveNext.textContent = driveListLoaded ? "次の曲を表示" : "一覧を取得";
+  driveProgressLabel = null;
+  driveEntries.replaceChildren(...driveFiles.map(file => {
+    const song = driveSaved.get(file.id);
+    const updated = song && driveHasUpdate(file, song);
+    const saved = song && !updated;
+    const row = saved ? renderLibraryEntry(song, false) : document.createElement("div");
+    row.className = "libraryEntry";
+    const name = row.querySelector(".filename") ?? document.createElement("p");
+    name.className = "filename";
+    name.textContent = file.name + " · " + (Number(file.size) > 0 ? formatMB(Number(file.size)) : "サイズ不明");
+    if (!saved) row.append(name);
+
+    const status = document.createElement("span");
+    status.className = "note";
+    const downloading = driveDownloadId === file.id;
+    status.textContent = downloading ? driveProgress : driveFailures.has(file.id) ? "失敗"
+      : saved ? "保存済み" : updated ? "更新あり" : "未保存";
+    name.after(status);
+    if (downloading) driveProgressLabel = status;
+
+    if (!saved) {
+      const controls = document.createElement("div");
+      controls.className = "row";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = downloading ? "取得中" : updated ? "更新版を取得" : "取得して保存";
+      button.disabled = downloading;
+      button.addEventListener("click", () => void downloadDriveFile(file));
+      controls.append(button);
+      row.append(controls);
+    }
+    return row;
+  }));
+  updateLibraryTargets();
+}
+
+const driveBatchSize = 16 * 1024 * 1024;
+
+async function readDriveAudio(response, file) {
+  if (!response.body || response.status !== 200) {
+    throw new DriveError("音源の完全な応答を受け取れませんでした。");
+  }
+  const reader = response.body.getReader();
+  const size = Number(file.size) || Number(response.headers.get("Content-Length"));
+  let blob = new Blob([], { type: file.mimeType });
+  let chunks = [];
+  let pending = 0;
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      pending += value.byteLength;
+      received += value.byteLength;
+      if (pending >= driveBatchSize) {
+        blob = new Blob([blob, ...chunks], { type: file.mimeType });
+        chunks = [];
+        pending = 0;
+      }
+      driveProgress = "取得中 " + (size > 0
+        ? Math.min(100, Math.floor(received / size * 100)) + "%" : formatMB(received));
+      if (driveProgressLabel) driveProgressLabel.textContent = driveProgress;
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  if (!received || (size > 0 && received !== size)) {
+    throw new DriveError("受信したサイズが一致しません。もう一度取得してください。");
+  }
+  return pending ? new Blob([blob, ...chunks], { type: file.mimeType }) : blob;
+}
+
+async function saveDriveAudio(file, id, blob, previous) {
+  const saved = await libraryTransaction(["songs", "blobs"], "readwrite", (transaction, result) => {
+    const songs = transaction.objectStore("songs");
+    const request = songs.get(id);
+    request.onsuccess = () => {
+      const current = request.result;
+      if (!current && previous) {
+        result(false);
+        return;
+      }
+      if (!current || driveHasUpdate(file, current)) {
+        songs.put({
+          id, driveId: file.id, name: file.name, size: blob.size, type: blob.type,
+          modifiedTime: file.modifiedTime ?? null, md5Checksum: file.md5Checksum ?? null,
+          savedAt: Date.now()
+        });
+        transaction.objectStore("blobs").put(blob, id);
+      }
+      result(true);
+    };
+  });
+  if (!saved) throw new Error("Song was deleted");
+}
+
+async function downloadDriveFile(file) {
+  if (driveDownloadId) {
+    driveStatus.textContent = "取得中の曲が終わるまで待ってください";
+    return;
+  }
+  if (driveBusy || !driveToken) return;
+  const id = "drive:" + file.id;
+  driveDownloadId = file.id;
+  driveProgress = "取得中 0%";
+  driveFailures.delete(file.id);
+  renderDriveEntries();
+  requestLibraryProtection();
+  await runDrive("音源の取得", async () => {
+    try {
+      let previous;
+      try {
+        previous = await readLibraryStore("songs", store => store.get(id));
+      } catch {
+        throw new DriveError("端末内のライブラリを読み込めませんでした。");
+      }
+      if (previous && !driveHasUpdate(file, previous)) return "保存済みの曲を使えます。";
+      const response = await driveFetch(driveApi + "/" + encodeURIComponent(file.id) + "?alt=media");
+      const blob = await readDriveAudio(response, file);
+      driveProgress = "保存中…";
+      if (driveProgressLabel) driveProgressLabel.textContent = driveProgress;
+      try {
+        await saveDriveAudio(file, id, blob, previous);
+      } catch (error) {
+        throw new DriveError(error?.name === "QuotaExceededError"
+          ? "端末の保存容量が不足しています。" : "端末内のライブラリに保存できませんでした。");
+      }
+      return "保存しました。";
+    } catch (error) {
+      if (driveToken) driveFailures.add(file.id);
+      throw error;
+    }
+  });
+  driveDownloadId = "";
+  await refreshLibrary();
+}
 
 const active = track => Boolean(track.media && !track.media.audio.paused && !track.media.audio.ended);
 const availableBands = () => mode === 'standard' ? standard : mode === 'light' ? light : [];
