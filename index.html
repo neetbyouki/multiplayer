@@ -7,26 +7,45 @@
 <link rel="icon" href="data:,">
 <title>MultiPlayer</title>
 <style>
-:root { color-scheme: dark; --bg:#11191d; --card:#1c292f; --line:#455862; --text:#eff6f6; --dim:#b4c6cd; --accent:#83e6cc; }
+:root {
+  color-scheme:dark;
+  --bg:#0e1315;
+  --card:#191f22;
+  --line:#374145;
+  --text:#eff4f4;
+  --dim:#b1bec1;
+  --accent:#83e6cc;
+  --accent-muted:#83e6cc22;
+  --dock-bottom:calc(8px + env(safe-area-inset-bottom));
+  --tabs-height:72px;
+  --mini-height:62px;
+}
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 body { margin:0; background:var(--bg); color:var(--text); font:1rem/1.5 system-ui,sans-serif; }
-main { max-width:42rem; margin:auto; padding:calc(14px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) calc(84px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+main {
+  max-width:42rem;
+  margin:auto;
+  padding:calc(16px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(var(--dock-bottom) + var(--tabs-height) + 16px) max(16px, env(safe-area-inset-left));
+}
+body:has(#miniPlayer:not([hidden])) main {
+  padding-bottom:calc(var(--dock-bottom) + var(--tabs-height) + 8px + var(--mini-height) + 16px);
+}
 header,.row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-header { justify-content:space-between; margin-bottom:14px; }
+header { margin-bottom:16px; }
 h1,h2,h3,p { margin:0; overflow-wrap:anywhere; }
-h1 { font-size:1.65rem; }
-h2 { font-size:1.1rem; }
+h1,h2 { font-size:1.5rem; }
 h3 { font-size:1rem; }
-section,aside { min-width:0; margin-bottom:12px; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
-section > * + *, aside > * + *, .eq > * + * { margin-top:7px; }
-button,select,input { font:inherit; accent-color:var(--accent); }
+section,aside { min-width:0; margin-bottom:16px; padding:16px; background:var(--card); border:1px solid var(--line); border-radius:16px; }
+section > * + *, aside > * + *, .eq > * + * { margin-top:8px; }
+button,select,input { font:inherit; accent-color:var(--dim); }
 button,select,summary,.file,.check { min-height:44px; }
-button,select,.file { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+button,select,.file { min-width:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:16px; padding:6px 10px; }
 button,summary,.file { cursor:pointer; }
-button.primary,button[aria-pressed=true] { color:#10251f; background:var(--accent); border-color:var(--accent); }
+button.primary { color:#10251f; background:var(--accent); border-color:var(--accent); }
+button[aria-pressed=true] { color:var(--accent); background:var(--accent-muted); border-color:var(--accent); }
 :disabled { opacity:.55; cursor:default; }
-:focus-visible,.file:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+:focus-visible,.file:focus-within { outline:2px solid var(--text); outline-offset:2px; }
 summary { padding-block:10px; }
 .file,.check { display:inline-flex; align-items:center; gap:6px; }
 .file { position:relative; }
@@ -37,65 +56,163 @@ output { text-align:right; white-space:nowrap; }
 .bands { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
 .band { display:grid; grid-template-rows:2.4em 160px auto; align-items:center; gap:4px; text-align:center; font-size:.6875rem; line-height:1.2; font-variant-numeric:tabular-nums; }
 .band output { text-align:center; white-space:normal; }
-.band input[type=range] { height:100%; writing-mode:vertical-lr; direction:rtl; touch-action:none; }
+.band { touch-action:none; }
+.band input[type=range] { height:100%; writing-mode:vertical-lr; direction:rtl; touch-action:none; accent-color:var(--band-color); }
+.band input:disabled { accent-color:var(--dim); }
 select { max-width:100%; }
 .note,.filename { color:var(--dim); }
 .note,.error { font-size:.875rem; }
 .error { color:#ffbeb0; }
 .error:empty,.note:empty { margin:0; }
 .eq { border-top:1px solid var(--line); padding-top:10px; }
-#tabs { position:fixed; z-index:1; bottom:0; inset-inline:0; background:var(--bg); border-top:1px solid var(--line); padding:8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
-#tabs .row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); max-width:40.5rem; margin:auto; }
-#tabs button { padding-inline:4px; font-size:.9rem; }
-#tabs [aria-current="page"] { background:var(--accent); color:#10251f; border-color:var(--accent); font-weight:600; }
-#slots { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
-.slot { display:grid; align-content:center; justify-items:center; gap:4px; min-height:94px; min-width:0; padding:8px; }
-.slot span { min-width:0; max-width:100%; overflow-wrap:anywhere; }
-.slot .slotName { font-size:.875rem; }
-#trackControls .level { grid-template-columns:5ch minmax(0,1fr) 6ch; }
+#dock {
+  position:fixed;
+  z-index:1;
+  bottom:var(--dock-bottom);
+  left:calc(16px + env(safe-area-inset-left));
+  right:calc(16px + env(safe-area-inset-right));
+  max-width:40rem;
+  margin-inline:auto;
+  display:grid;
+  gap:8px;
+}
+#tabs,#miniPlayer {
+  background:#191f22f5;
+  border:1px solid var(--line);
+  padding:8px;
+  backdrop-filter:blur(16px);
+}
+#tabs { height:var(--tabs-height); border-radius:24px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+#tabs button {
+  display:grid;
+  place-content:center;
+  justify-items:center;
+  gap:2px;
+  padding:0;
+  font-size:.875rem;
+  color:var(--dim);
+  background:transparent;
+  border-color:transparent;
+  border-radius:16px;
+}
+#tabs [aria-current="page"] { background:var(--accent-muted); color:var(--accent); }
+#tabs svg,#miniToggle svg { width:24px; height:24px; }
+#miniPlayer { height:var(--mini-height); border-radius:16px; display:flex; align-items:center; gap:8px; }
+#miniMix {
+  display:flex;
+  flex:1;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  padding:0 4px;
+  text-align:left;
+  background:transparent;
+  border:0;
+}
+/* The slots shrink with the available space while keeping their square shape. */
+#miniArtwork { flex:0 1 152px; min-width:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+#miniArtwork .artwork { position:relative; width:100%; height:auto; aspect-ratio:1; }
+#miniArtwork .artwork:empty { background:transparent; border:1px dashed var(--dim); }
+#miniArtwork .artwork img { position:absolute; inset:0; width:100%; height:100%; }
+#miniArtwork svg { width:70%; height:70%; }
+#miniStatus { min-width:0; overflow-wrap:anywhere; line-height:1.2; }
+#miniToggle { flex:none; width:44px; border-radius:50%; padding:0; display:grid; place-items:center; }
+.lineIcon { width:24px; height:24px; flex:none; }
+.iconButton { width:44px; height:44px; padding:0; display:grid; place-items:center; }
+#presetPicker {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  width:100%; padding:8px 0; border:0; background:transparent;
+  font-size:1.375rem; font-weight:700; text-align:left;
+}
+#currentPresetName { min-width:0; overflow-wrap:anywhere; }
+#playAll { width:80px; height:80px; border-radius:50%; margin:8px auto 16px; }
+#playAll svg { width:32px; height:32px; }
+#masterPanel { padding-block:8px; }
+.masterRow { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; }
+#masterEQPicker { display:flex; align-items:center; gap:4px; }
+#masterEQPicker[data-enabled]::after { content:""; width:8px; height:8px; border-radius:50%; background:var(--accent); }
+#trackControls { display:grid; gap:8px; }
+.trackLayer {
+  display:grid; grid-template-columns:56px minmax(0,1fr) auto auto; align-items:center; gap:8px;
+  background:var(--card); border:1px solid var(--line); border-radius:16px; padding:8px;
+}
+.trackLayer.isMuted { background:var(--bg); }
+.trackLayer.isMuted .artwork { opacity:.55; }
+.trackLayer .mute[aria-pressed=true] { color:var(--dim); background:var(--card); border-color:var(--line); }
+.layerArtwork { position:relative; display:grid; }
+.layerArtwork .artwork,.layerArtwork img { width:56px; height:56px; }
+.layerArtwork.isPlaying::after {
+  content:""; position:absolute; top:2px; right:2px; width:10px; height:10px;
+  border:2px solid var(--bg); border-radius:50%; background:var(--accent);
+}
+.layerTitle { display:flex; align-items:center; gap:8px; }
+.layerTitle .filename { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+.layerTitle output { color:var(--dim); font-size:.875rem; }
+.addSound { width:100%; min-height:80px; border-style:dashed; }
+.trackSheet > * + * { margin-top:8px; }
+.trackSheet .sheetHeader { align-items:flex-start; }
+.trackSheet .sheetHeader > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.trackSheet .artwork,.trackSheet .artwork img { width:48px; height:48px; }
+.trackSheet .seekTime { display:block; }
+.trackSheet .remove { color:#ffbeb0; background:transparent; border-color:transparent; }
+.trackSheet .check,.eq .check { position:relative; min-width:44px; cursor:pointer; }
+.trackSheet .check input,.eq .check input {
+  appearance:none; width:36px; height:22px; margin:0; padding:2px;
+  display:grid; align-items:center; border:1px solid var(--dim); border-radius:16px; background:var(--bg);
+}
+.trackSheet .check input::before,.eq .check input::before {
+  content:""; width:16px; height:16px; border-radius:50%; background:var(--dim);
+}
+.trackSheet .check input:checked::before,.eq .check input:checked::before {
+  justify-self:end; background:var(--accent);
+}
+.sheet {
+  position:fixed; inset:auto 0 0; z-index:3; margin:0 auto; width:100%; max-width:42rem;
+  max-height:85vh; max-height:85dvh; overflow:auto; overscroll-behavior:contain;
+  padding:8px max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:20px 20px 0 0;
+}
+.sheet::backdrop,.sheetBackdrop { background:#0009; }
+.sheetBackdrop { position:fixed; inset:0; z-index:2; }
+.sheetHandle { width:32px; height:4px; border-radius:4px; background:var(--dim); margin:0 auto 8px; }
+.sheetHeader { justify-content:space-between; margin-bottom:8px; }
+#sheetPresetEntries { display:grid; gap:8px; }
+#sheetPresetEntries button { display:flex; justify-content:space-between; align-items:center; gap:8px; text-align:left; overflow-wrap:anywhere; }
+#sheetPresetEntries button span { min-width:0; }
+#sheetPresetEntries .lineIcon { color:var(--accent); }
+#sheetPresetForm { margin-block:8px; }
+#sheetPresetName { flex:1 1 12rem; min-width:0; min-height:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:16px; padding:6px 10px; }
 #driveLibrary { margin-top:14px; }
 .libraryEntry { border-top:1px solid var(--line); padding-block:8px; }
 .libraryEntry .row { margin-top:6px; }
-.artwork { display:inline-grid; flex:none; place-items:center; width:44px; height:44px; overflow:hidden; border-radius:8px; background:var(--bg); color:var(--accent); }
+.artwork { display:inline-grid; flex:none; place-items:center; width:44px; height:44px; overflow:hidden; border-radius:8px; background:var(--bg); color:var(--dim); }
 .artwork svg { width:24px; height:24px; }
 .artwork img { width:44px; height:44px; object-fit:cover; }
 .artworkOptions { border:0; padding:0; margin:0; min-width:0; }
 .artworkOptions button { display:inline-flex; align-items:center; gap:4px; }
 .artworkOptions svg { width:22px; height:22px; }
-#presetName { flex:1 1 12rem; min-width:0; min-height:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+#presetName { flex:1 1 12rem; min-width:0; min-height:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:16px; padding:6px 10px; }
 .saveStatus:empty { display:none; }
 #driveSettings label { display:grid; gap:4px; margin-top:7px; }
-#driveSettings input { min-height:44px; min-width:0; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); }
+#driveSettings input { min-height:44px; min-width:0; padding:6px 10px; border:1px solid var(--line); border-radius:16px; background:var(--bg); color:var(--text); }
 </style>
 </head>
 <body>
 <main>
-  <header><h1>MultiPlayer</h1></header>
-  <div id="player" aria-label="プレーヤー">
-    <section aria-label="全体操作">
-      <div class="row">
-        <button id="playAll" class="primary" type="button">全体再生</button>
-        <button id="pauseAll" type="button">全体一時停止</button>
+  <header id="pageHeader" hidden><h1 id="pageTitle" tabindex="-1">ミックス</h1></header>
+  <div id="player" aria-label="ミックス">
+    <button id="presetPicker" type="button" aria-haspopup="dialog" aria-controls="presetSheet"><span id="currentPresetName">名前のないミックス</span></button>
+    <button id="playAll" class="primary iconButton" type="button" aria-label="全体再生"></button>
+    <section id="masterPanel" aria-label="全体音量とEQ">
+      <div class="masterRow">
+        <label id="masterLevel" class="level"><input id="master" type="range" aria-label="マスター音量" aria-describedby="directNote" min="0" max="100"><output id="masterValue" for="master"></output></label>
+        <button id="masterEQPicker" type="button" aria-label="全体EQ" aria-haspopup="dialog" aria-controls="masterEQ">EQ</button>
       </div>
-      <label class="level">マスター音量<input id="master" type="range" min="0" max="100"><output id="masterValue" for="master"></output></label>
       <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
-      <details id="masterEQ">
-        <summary>全体EQ</summary>
-        <div class="eq">
-          <div class="row">
-            <label class="check"><input id="masterEQToggle" type="checkbox">EQ オン</label>
-            <button id="masterEQReset" type="button">フラットに戻す</button>
-          </div>
-          <p id="masterEQNote" class="note"></p>
-          <div class="bands"></div>
-        </div>
-      </details>
     </section>
-    <div id="slots" role="group" aria-label="トラック枠"></div>
-    <div id="trackControls"></div>
+    <div id="trackControls" role="group" aria-label="トラック枠"></div>
   </div>
-  <aside id="settings" aria-labelledby="settingsTitle" hidden>
-    <h2 id="settingsTitle">設定</h2>
+  <aside id="settings" aria-labelledby="pageTitle" hidden>
     <label class="row" for="mode">再生モード
       <select id="mode" aria-describedby="modeNote">
         <option value="standard">標準10バンド</option>
@@ -116,8 +233,7 @@ select { max-width:100%; }
       </label>
     </div>
   </aside>
-  <aside id="library" aria-labelledby="libraryTitle" hidden>
-    <h2 id="libraryTitle" tabindex="-1">ライブラリ</h2>
+  <aside id="library" aria-labelledby="pageTitle" hidden>
     <p id="slotTarget" class="note" hidden></p>
     <label class="file">端末から取り込む<input id="deviceFile" type="file"></label>
     <p id="deviceStatus" class="note" role="status"></p>
@@ -126,7 +242,7 @@ select { max-width:100%; }
     <p id="libraryUsage" class="note"></p>
     <p id="libraryStatus" class="note" role="status"></p>
     <div id="libraryEntries"></div>
-    <section aria-labelledby="presetTitle">
+    <section id="presetLibrary" aria-labelledby="presetTitle" tabindex="-1">
       <h3 id="presetTitle">プリセット</h3>
       <form id="presetForm" class="row">
         <input id="presetName" aria-label="プリセット名" placeholder="プリセット名" required maxlength="100">
@@ -145,17 +261,151 @@ select { max-width:100%; }
   </aside>
   <p id="storageNote" class="note" role="status" hidden>この環境では設定を保存できません。開いている間は設定を使えます。</p>
 </main>
-<nav id="tabs" aria-label="画面切り替え">
-  <div class="row">
-    <button type="button" aria-controls="player" aria-current="page">プレーヤー</button>
-    <button type="button" aria-controls="library">ライブラリ</button>
-    <button type="button" aria-controls="settings">設定</button>
+<div id="dock">
+  <div id="miniPlayer" role="group" aria-label="ミニプレーヤー" hidden>
+    <button id="miniMix" type="button" aria-controls="player" aria-label="ミックスを開く" aria-describedby="miniStatus">
+      <span id="miniArtwork" aria-hidden="true">
+        <span class="artwork"></span><span class="artwork"></span>
+        <span class="artwork"></span><span class="artwork"></span>
+      </span>
+      <span id="miniStatus" role="status"></span>
+    </button>
+    <button id="miniToggle" class="primary" type="button" aria-label="全体再生" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l12 7-12 7z"/></svg>
+    </button>
   </div>
-</nav>
+  <nav id="tabs" aria-label="画面切り替え">
+    <button type="button" aria-controls="player" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 14c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 20c3 0 3-3 6-3s3 3 6 3 3-3 6-3"/></svg>
+      <span>ミックス</span>
+    </button>
+    <button type="button" aria-controls="library">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l11-3v12M9 18c0 3-6 4-6 1s6-4 6-1zm11-3c0 3-6 4-6 1s6-4 6-1z"/></svg>
+      <span>ライブラリ</span>
+    </button>
+    <button type="button" aria-controls="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h4l.5 2.6 2 .9 2.3-1.4 2.1 3.5-2 1.8v2.3l2 1.8-2.1 3.5-2.3-1.4-2 .9L14 20h-4l-.5-2.5-2-.9L5.2 18l-2.1-3.5 2-1.8v-2.3l-2-1.8 2.1-3.5 2.3 1.4 2-.9z"/><circle cx="12" cy="11.5" r="2.8"/></svg>
+      <span>設定</span>
+    </button>
+  </nav>
+</div>
+<div id="masterEQBackdrop" class="sheetBackdrop" hidden></div>
+<dialog id="masterEQ" class="sheet" aria-labelledby="masterEQTitle">
+  <div class="sheetHandle" aria-hidden="true"></div>
+  <header class="sheetHeader">
+    <h2 id="masterEQTitle">全体EQ</h2>
+    <button class="iconButton" type="button" aria-label="閉じる" data-sheet-close autofocus></button>
+  </header>
+  <div class="eq">
+    <div class="row">
+      <label class="check"><input id="masterEQToggle" type="checkbox">EQ オン</label>
+      <button id="masterEQReset" type="button">フラットに戻す</button>
+    </div>
+    <p id="masterEQNote" class="note"></p>
+    <div class="bands"></div>
+  </div>
+</dialog>
+<div id="presetBackdrop" class="sheetBackdrop" hidden></div>
+<dialog id="presetSheet" class="sheet" aria-labelledby="presetSheetTitle">
+  <div class="sheetHandle" aria-hidden="true"></div>
+  <header class="sheetHeader">
+    <h2 id="presetSheetTitle">プリセット</h2>
+    <button class="iconButton" type="button" aria-label="閉じる" data-sheet-close autofocus></button>
+  </header>
+  <div id="sheetPresetEntries"></div>
+  <form id="sheetPresetForm" class="row">
+    <input id="sheetPresetName" aria-label="プリセット名" placeholder="プリセット名" required maxlength="100">
+    <button type="submit">今のミックスを保存</button>
+  </form>
+  <p id="sheetPresetStatus" class="note" role="status"></p>
+  <button id="managePresets" type="button">ライブラリで管理する</button>
+</dialog>
 <script>
 'use strict';
 
 const byId = id => document.getElementById(id);
+
+function lineIcon(path) {
+  return `<svg class="lineIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+}
+
+const speakerPath = 'M3 9h4l5-4v14l-5-4H3z';
+const volumeWaves = 'M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12';
+const mutedSpeakerPath = 'M3 9h2m-2 0v6h4l5 4v-7M9 7l3-2v2M3 3l18 18';
+byId('masterLevel').insertAdjacentHTML('afterbegin', lineIcon(speakerPath + volumeWaves));
+byId('presetPicker').insertAdjacentHTML('beforeend', lineIcon('m6 9 6 6 6-6'));
+byId('playAll').innerHTML = lineIcon('M8 5l12 7-12 7z');
+
+let activeSheet;
+
+function setupSheet(dialog, trigger, backdrop, returnFocus = () => trigger, onClose = () => {}) {
+  const closeButton = dialog.querySelector('[data-sheet-close]');
+  closeButton.innerHTML = lineIcon('m6 6 12 12M18 6 6 18');
+  let animation;
+  let closing = false;
+  let fallback = false;
+  function animate(frames) {
+    animation?.cancel();
+    animation = matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? null : dialog.animate?.(frames, { duration: 150, easing: 'ease-out' });
+    return animation?.finished.catch(() => {});
+  }
+  function open() {
+    if (activeSheet) return;
+    activeSheet = dialog;
+    try {
+      dialog.showModal();
+    } catch {
+      fallback = true;
+      dialog.setAttribute('open', '');
+      dialog.setAttribute('aria-modal', 'true');
+      backdrop.hidden = false;
+      for (const element of [document.querySelector('main'), byId('dock')]) element.inert = true;
+      closeButton.focus();
+    }
+    animate([{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }]);
+  }
+  async function close() {
+    if (!dialog.hasAttribute('open') || closing) return;
+    closing = true;
+    const transition = animate([{ transform: 'translateY(0)' }, { transform: 'translateY(100%)' }]);
+    if (transition) await transition;
+    if (fallback) {
+      dialog.removeAttribute('open');
+      dialog.removeAttribute('aria-modal');
+      backdrop.hidden = true;
+      for (const element of [document.querySelector('main'), byId('dock')]) element.inert = false;
+      fallback = false;
+    } else dialog.close();
+    closing = false;
+    activeSheet = null;
+    onClose();
+    returnFocus().focus({ preventScroll: true });
+  }
+  closeButton.addEventListener('click', close);
+  backdrop.addEventListener('click', close);
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    close();
+  });
+  dialog.addEventListener('keydown', event => {
+    if (fallback && event.key === 'Escape') close();
+  });
+  let startedOutside = false;
+  const outside = event => {
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  };
+  dialog.addEventListener('pointerdown', event => {
+    startedOutside = event.target === dialog && outside(event);
+  });
+  dialog.addEventListener('click', event => {
+    if (startedOutside && event.target === dialog && outside(event)) close();
+    startedOutside = false;
+  });
+  return { open, close };
+}
 const Context = window.AudioContext || window.webkitAudioContext;
 const frequencies = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const standard = frequencies.map((_, index) => index);
@@ -199,8 +449,6 @@ const masterFilters = new Map();
 let context;
 let masterGain;
 let mixGain;
-let openEQ;
-let openTrack;
 let libraryTarget;
 let userStarted = false;
 let mediaSession;
@@ -431,10 +679,12 @@ function songArtwork(id) {
 }
 
 const artworkViews = new WeakMap();
+const miniArtwork = [...byId('miniArtwork').children];
+
 function showArtwork(element, icon, image = null) {
   const old = element.querySelector('img');
   if (old) URL.revokeObjectURL(old.src);
-  element.innerHTML = artworkIcon(icon);
+  element.innerHTML = icon ? artworkIcon(icon) : '';
   if (!image) return;
   const img = document.createElement('img');
   img.alt = '';
@@ -445,19 +695,46 @@ function showArtwork(element, icon, image = null) {
   element.replaceChildren(img);
 }
 
+function showMiniArtwork(track) {
+  const view = artworkViews.get(track.ui.artwork);
+  const occupied = track.url && !byId('miniPlayer').hidden;
+  showArtwork(miniArtwork[track.number - 1], occupied ? view?.icon ?? 'note' : null,
+    occupied ? view?.image : null);
+}
+
+function showTrackSheetArtwork(track) {
+  if (!track.ui.dialog.open) return;
+  const view = artworkViews.get(track.ui.artwork);
+  showArtwork(track.ui.sheetArtwork, view?.icon ?? 'note', view?.image);
+}
+
+function renderTrackSheet(track) {
+  track.ui.sheetTitle.textContent = track.ui.filename.textContent;
+  showTrackSheetArtwork(track);
+  showSeek(track);
+  renderEQ(track);
+}
+
 function refreshTrackArtwork(track) {
   const { libraryId, revision } = track;
   const element = track.ui.artwork;
-  const view = {};
+  const view = { icon: 'note', image: null };
   artworkViews.set(element, view);
-  showArtwork(element, 'note');
+  showArtwork(element, view.icon);
+  showMiniArtwork(track);
   if (!libraryId) return;
   const current = () => track.revision === revision && artworkViews.get(element) === view;
   readLibraryStore('songs', store => store.get(libraryId)).then(async song => {
     if (!song || !current()) return;
     const icon = song.artworkChoice ?? 'cover';
     const image = icon === 'cover' ? await songArtwork(libraryId) : null;
-    if (current()) showArtwork(element, icon, image);
+    if (current()) {
+      view.icon = icon;
+      view.image = image;
+      showArtwork(element, icon, image);
+      showMiniArtwork(track);
+      showTrackSheetArtwork(track);
+    }
   }).catch(() => {});
 }
 
@@ -569,8 +846,32 @@ const presetVersion = 1;
 const presetForm = byId('presetForm');
 const presetEntries = byId('presetEntries');
 const presetStatus = byId('presetStatus');
+const presetDialog = byId('presetSheet');
+const presetPicker = byId('presetPicker');
+const presetSheet = setupSheet(presetDialog, presetPicker, byId('presetBackdrop'));
+const currentPresetKey = 'multiplayer-current-preset-v1';
+let currentPreset = null;
 let presetBusy = false;
 let presetRefresh = 0;
+
+function showCurrentPreset() {
+  byId('currentPresetName').textContent = currentPreset?.name ?? '名前のないミックス';
+}
+
+function setCurrentPreset(preset) {
+  currentPreset = preset ? { id: preset.id, name: preset.name } : null;
+  showCurrentPreset();
+  try {
+    if (currentPreset) localStorage.setItem(currentPresetKey, JSON.stringify(currentPreset));
+    else localStorage.removeItem(currentPresetKey);
+  } catch {}
+}
+
+try {
+  const preset = JSON.parse(localStorage.getItem(currentPresetKey));
+  if (Number.isInteger(preset?.id) && typeof preset.name === 'string' && preset.name) currentPreset = preset;
+} catch {}
+showCurrentPreset();
 
 function presetSnapshot() {
   const settings = playerSettings();
@@ -618,33 +919,33 @@ async function recallPreset(preset) {
     const { volume, muted, loop, eq, bands } = preset.slots[index];
     const song = missing.includes(index) ? null : songs[index];
     Object.assign(track, { volume, muted, loop, eq, bands: [...bands] });
-    track.ui.volume.value = volume;
-    track.ui.volumeValue.textContent = volume + '%';
-    track.ui.mute.setAttribute('aria-pressed', String(muted));
     track.ui.loop.checked = loop;
     replaceFile(track, song?.blob, song?.name, song?.id ?? null);
   }
   save();
+  setCurrentPreset(preset);
   return 'プリセットを呼び出しました';
 }
 
-async function runPresetAction(action) {
+async function runPresetAction(action, status = presetStatus) {
   if (presetBusy) return;
   presetBusy = true;
-  presetStatus.textContent = '';
+  status.textContent = '';
   try {
     const message = await action();
-    presetStatus.textContent = message;
-    await refreshPresets();
+    status.textContent = message;
+    if (message) await refreshPresets();
   } catch {
-    presetStatus.textContent = 'プリセットの操作に失敗しました';
+    status.textContent = 'プリセットの操作に失敗しました';
   } finally {
     presetBusy = false;
   }
 }
 
 function writePreset(write) {
-  return libraryTransaction(['presets'], 'readwrite', transaction => write(transaction.objectStore('presets')));
+  return libraryTransaction(['presets'], 'readwrite', (transaction, result) => {
+    write(transaction.objectStore('presets'), result);
+  });
 }
 
 function updatePreset(id, changes) {
@@ -669,17 +970,20 @@ function renderPreset(preset) {
     ['上書き', async () => {
       if (!window.confirm('「' + preset.name + '」を今の設定で上書きしますか？')) return '';
       await updatePreset(preset.id, presetSnapshot());
+      if (currentPreset?.id === preset.id) setCurrentPreset(preset);
       return 'プリセットを上書きしました';
     }],
     ['名前を変更', async () => {
       const next = window.prompt('プリセット名', preset.name)?.trim().slice(0, 100);
       if (!next || next === preset.name) return '';
       await updatePreset(preset.id, { name: next });
+      if (currentPreset?.id === preset.id) setCurrentPreset({ id: preset.id, name: next });
       return '名前を変更しました';
     }],
     ['削除', async () => {
       if (!window.confirm('「' + preset.name + '」を削除しますか？')) return '';
       await writePreset(store => store.delete(preset.id));
+      if (currentPreset?.id === preset.id) setCurrentPreset(null);
       return 'プリセットを削除しました';
     }]
   ];
@@ -695,26 +999,74 @@ function renderPreset(preset) {
   return row;
 }
 
+function renderSheetPreset(preset) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  const name = document.createElement('span');
+  name.textContent = preset.name;
+  button.append(name);
+  if (currentPreset?.id === preset.id) {
+    button.setAttribute('aria-current', 'true');
+    button.insertAdjacentHTML('beforeend', lineIcon('m5 12 4 4L19 6'));
+  }
+  button.addEventListener('click', () => runPresetAction(async () => {
+    const message = await recallPreset(preset);
+    if (message) await presetSheet.close();
+    return message;
+  }, byId('sheetPresetStatus')));
+  return button;
+}
+
 async function refreshPresets() {
   const revision = ++presetRefresh;
   try {
     const presets = await readLibraryStore('presets', store => store.getAll());
-    if (revision === presetRefresh) presetEntries.replaceChildren(...presets.map(renderPreset));
+    if (revision !== presetRefresh) return;
+    if (currentPreset) {
+      const stored = presets.find(preset => preset.id === currentPreset.id);
+      if (!stored || stored.name !== currentPreset.name) setCurrentPreset(stored);
+    }
+    presetEntries.replaceChildren(...presets.map(renderPreset));
+    byId('sheetPresetEntries').replaceChildren(...presets.map(renderSheetPreset));
   } catch {
-    if (revision === presetRefresh) presetStatus.textContent = 'プリセットを読み込めませんでした';
+    if (revision === presetRefresh) {
+      presetStatus.textContent = 'プリセットを読み込めませんでした';
+      byId('sheetPresetStatus').textContent = presetStatus.textContent;
+    }
   }
 }
 
-presetForm.addEventListener('submit', event => {
-  event.preventDefault();
-  const input = byId('presetName');
-  const name = input.value.trim();
-  if (!name) return;
-  runPresetAction(async () => {
-    await writePreset(store => store.add({ ...presetSnapshot(), name }));
-    if (input.value.trim() === name) input.value = '';
-    return 'プリセットを保存しました';
+function bindPresetSave(form, input, status, onSaved) {
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    runPresetAction(async () => {
+      const id = await writePreset((store, result) => {
+        const request = store.add({ ...presetSnapshot(), name });
+        request.onsuccess = () => result(request.result);
+      });
+      setCurrentPreset({ id, name });
+      if (input.value.trim() === name) input.value = '';
+      await onSaved?.();
+      return 'プリセットを保存しました';
+    }, status);
   });
+}
+
+bindPresetSave(presetForm, byId('presetName'), presetStatus);
+bindPresetSave(byId('sheetPresetForm'), byId('sheetPresetName'), byId('sheetPresetStatus'), presetSheet.close);
+presetPicker.addEventListener('click', () => {
+  byId('sheetPresetStatus').textContent = '';
+  presetSheet.open();
+  refreshPresets();
+});
+byId('managePresets').addEventListener('click', async () => {
+  await presetSheet.close();
+  showTab('library');
+  const section = byId('presetLibrary');
+  section.focus({ preventScroll: true });
+  section.scrollIntoView();
 });
 
 const formatMB = bytes => new Intl.NumberFormat('ja-JP', {
@@ -726,11 +1078,15 @@ const tabs = [...byId('tabs').querySelectorAll('button')];
 
 function showTab(id, target = null) {
   libraryTarget = target;
+  byId('pageHeader').hidden = id === 'player';
   for (const tab of tabs) {
     const panel = byId(tab.getAttribute('aria-controls'));
     panel.hidden = panel.id !== id;
     if (panel.hidden) tab.removeAttribute('aria-current');
-    else tab.setAttribute('aria-current', 'page');
+    else {
+      tab.setAttribute('aria-current', 'page');
+      byId('pageTitle').textContent = tab.querySelector('span').textContent;
+    }
   }
   const hint = byId('slotTarget');
   hint.hidden = !target;
@@ -741,6 +1097,7 @@ function showTab(id, target = null) {
     refreshPresets();
   }
   if (id === 'settings') showProtection();
+  showMiniPlayer();
   window.scrollTo(0, 0);
 }
 
@@ -749,10 +1106,8 @@ for (const tab of tabs) {
 }
 
 function finishAssignment(track) {
-  openTrack = track;
-  showTrackPanels();
   showTab('player');
-  track.ui.slot.focus();
+  track.ui.more.focus();
 }
 
 function assignmentTarget(select) {
@@ -1269,9 +1624,11 @@ const availableBands = () => mode === 'standard' ? standard : mode === 'light' ?
 function showControls() {
   if (!byId('library').hidden) updateLibraryTargets();
   const playing = tracks.some(active);
+  showMiniPlayer();
   const direct = mode === 'direct';
-  byId('playAll').disabled = !tracks.some(track => track.url);
-  byId('pauseAll').disabled = !playing;
+  const toggle = byId('playAll');
+  toggle.disabled = !tracks.some(track => track.url);
+  showPlaybackToggle(toggle, playing);
   byId('mode').value = mode;
   byId('mode').disabled = playing;
   byId('modeNote').textContent = playing ? 'モードを変更するには、全体一時停止を押してください。' : modeNotes.get(mode);
@@ -1279,18 +1636,40 @@ function showControls() {
   byId('directNote').hidden = !direct;
   showTrackPanels();
   for (const track of tracks) {
-    const { play, volume, eqButton, panel, directHint } = track.ui;
-    play.textContent = active(track) ? '一時停止' : '再生';
+    const { play } = track.ui;
+    const trackPlaying = active(track);
+    play.textContent = trackPlaying ? '一時停止' : '再生';
+    play.classList.toggle('primary', !trackPlaying);
     play.disabled = !track.url;
-    volume.disabled = direct;
-    directHint.hidden = !direct;
-    eqButton.textContent = openEQ === track ? 'EQ を閉じる' : 'EQ';
-    eqButton.setAttribute('aria-expanded', String(openEQ === track));
-    panel.hidden = openEQ !== track;
   }
   try {
     if (mediaSession) mediaSession.playbackState = playing ? 'playing' : 'paused';
   } catch {}
+}
+
+function showMiniPlayer() {
+  const mini = byId('miniPlayer');
+  const hasTracks = tracks.some(track => track.url);
+  const hidden = !byId('player').hidden || !hasTracks;
+  const toggle = byId('miniToggle');
+  toggle.disabled = !hasTracks;
+  if (mini.hidden !== hidden) {
+    if (hidden && mini.contains(document.activeElement)) {
+      byId(byId('player').hidden ? 'pageTitle' : 'presetPicker').focus({ preventScroll: true });
+    }
+    mini.hidden = hidden;
+    for (const track of tracks) showMiniArtwork(track);
+  }
+  if (hidden) return;
+  const playingCount = tracks.filter(active).length;
+  const status = playingCount ? playingCount + '曲 再生中' : '一時停止中';
+  if (byId('miniStatus').textContent !== status) byId('miniStatus').textContent = status;
+  showPlaybackToggle(toggle, playingCount > 0);
+}
+
+function showPlaybackToggle(toggle, playing) {
+  toggle.setAttribute('aria-label', playing ? '全体一時停止' : '全体再生');
+  toggle.querySelector('path').setAttribute('d', playing ? 'M8 5v14m8-14v14' : 'M8 5l12 7-12 7z');
 }
 
 function report(track, message = '') {
@@ -1420,7 +1799,10 @@ function replaceFile(track, file, name = file?.name, libraryId = null) {
   showSeek(track);
   report(track);
   if (url) makeMedia(track);
-  if (openEQ === track) renderEQ(track);
+  if (track.ui.dialog.open) {
+    if (emptyTrack(track)) track.ui.sheet.close();
+    else renderTrackSheet(track);
+  }
   showControls();
   save();
 }
@@ -1533,7 +1915,9 @@ function changeMode(next) {
   } else {
     routeMasterEQ();
   }
-  if (openEQ) renderEQ(openEQ);
+  for (const track of tracks) {
+    if (track.ui.dialog.open) renderTrackSheet(track);
+  }
   renderMasterEQ();
   showControls();
   save();
@@ -1546,9 +1930,8 @@ function setBand(track, index, value) {
 }
 
 function renderEQ(track) {
-  const { panel, filename } = track.ui;
+  const { panel } = track.ui;
   const bands = availableBands();
-  panel.querySelector('h3').textContent = 'トラック ' + track.number + ' の EQ · ' + filename.textContent;
   const toggle = panel.querySelector('input');
   toggle.checked = track.eq;
   toggle.disabled = !bands.length;
@@ -1556,18 +1939,19 @@ function renderEQ(track) {
   panel.querySelector('p').textContent = !bands.length ? modeNotes.get(mode)
     : !track.eq ? 'このトラックの EQ はオフです。オンにすると調整できます。'
     : mode === 'light' ? modeNotes.get(mode) : '';
-  renderBandRows(panel.querySelector('.bands'), bands, track.bands, track.eq,
+  renderBandRows(panel.querySelector('.bands'), bands.length ? bands : standard, track.bands, bands.length > 0 && track.eq,
     (index, value) => setBand(track, index, value));
 }
 
 function renderBandRows(rows, bands, values, enabled, setValue) {
   rows.replaceChildren();
-  for (const index of bands) {
+  for (const [position, index] of bands.entries()) {
     const hz = frequencies[index];
     const frequency = hz >= 1000 ? hz / 1000 + ' kHz' : hz + ' Hz';
     const caption = hz >= 1000 ? hz / 1000 + 'k' : hz;
     const row = document.createElement('label');
     row.className = 'band';
+    row.style.setProperty('--band-color', 'hsl(' + (10 + 270 * position / (bands.length - 1)) + ', 70%, 65%)');
     row.innerHTML = '<output></output><input type="range" min="-12" max="12"><span>' + caption + '</span>';
     const slider = row.querySelector('input');
     const value = row.querySelector('output');
@@ -1595,93 +1979,126 @@ function renderMasterEQ() {
   const bands = availableBands();
   const toggle = byId('masterEQToggle');
   toggle.checked = masterEQ.enabled;
+  byId('masterEQPicker').toggleAttribute('data-enabled', bands.length > 0 && masterEQ.enabled);
   toggle.disabled = !bands.length;
   byId('masterEQReset').disabled = !bands.length || !masterEQ.enabled;
   byId('masterEQNote').textContent = !bands.length ? modeNotes.get(mode)
     : !masterEQ.enabled ? '全体EQはオフです。オンにすると調整できます。'
     : mode === 'light' ? modeNotes.get(mode) : '';
-  renderBandRows(byId('masterEQ').querySelector('.bands'), bands, masterEQ.bands,
-    masterEQ.enabled, setMasterBand);
+  renderBandRows(byId('masterEQ').querySelector('.bands'), bands.length ? bands : standard, masterEQ.bands,
+    bands.length > 0 && masterEQ.enabled, setMasterBand);
+}
+
+function formatSeekTime(time) {
+  const seconds = Math.floor(time);
+  const pad = value => String(value).padStart(2, '0');
+  const minutes = Math.floor(seconds / 60);
+  const ending = ':' + pad(seconds % 60);
+  return minutes < 60 ? minutes + ending : Math.floor(minutes / 60) + ':' + pad(minutes % 60) + ending;
 }
 
 function showSeek(track) {
+  if (!track.ui.dialog.open) return;
   const audio = track.media?.audio;
   const { seek, seekValue } = track.ui;
   const duration = audio?.duration;
   seek.disabled = Boolean(audio?.error) || !Number.isFinite(duration) || duration <= 0;
   seek.max = seek.disabled ? 0 : duration;
   seek.value = seek.disabled ? 0 : audio.currentTime;
-  const seconds = Math.floor(Number(seek.value));
-  seekValue.textContent = seek.disabled ? '—' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  seekValue.textContent = seek.disabled ? '— / —' : formatSeekTime(audio.currentTime) + ' / ' + formatSeekTime(duration);
 }
 
 function showTrackPanels() {
   for (const track of tracks) {
-    const { slot, slotName, card, controls } = track.ui;
+    const { add, layer, artworkFrame, mute, volume, volumeValue, filename } = track.ui;
     const empty = emptyTrack(track);
-    const expanded = openTrack === track && !empty;
-    track.ui.artwork.hidden = empty;
-    slotName.textContent = empty ? '＋' : track.url ? track.ui.filename.textContent : '保存済みの割り当て';
-    slot.setAttribute('aria-expanded', String(expanded));
-    slot.setAttribute('aria-label', 'トラック ' + track.number + (empty ? ' に曲を追加' : ' · ' + slotName.textContent));
-    card.hidden = !expanded;
-    controls.hidden = !track.url;
+    add.hidden = !empty;
+    layer.hidden = empty;
+    if (!track.url && !empty) filename.textContent = '保存済みの割り当て';
+    artworkFrame.classList.toggle('isPlaying', active(track));
+    layer.classList.toggle('isMuted', track.muted);
+    mute.setAttribute('aria-pressed', String(track.muted));
+    mute.querySelector('path').setAttribute('d', track.muted ? mutedSpeakerPath : speakerPath + volumeWaves);
+    mute.disabled = !track.url;
+    volume.disabled = mode === 'direct' || !track.url;
+    volume.value = track.volume;
+    volumeValue.textContent = track.volume + '%';
   }
 }
 
 function addTrack(track) {
-  const card = document.createElement('section');
-  card.setAttribute('aria-labelledby', 'title-' + track.number);
-  card.innerHTML = `
-    <h2 id="title-${track.number}">トラック ${track.number}</h2>
-    <p class="filename">音源未選択</p>
-    <div class="trackActions">
-      <div class="row">
-        <button class="play primary" type="button">再生</button>
-        <button class="mute" type="button" aria-pressed="false">ミュート</button>
-        <button class="eqButton" type="button" aria-controls="eq-${track.number}">EQ</button>
+  const number = track.number;
+  const group = document.createElement('div');
+  group.innerHTML = `
+    <button class="addSound" type="button" aria-label="トラック ${number} に音を追加">＋ 音を追加</button>
+    <div class="trackLayer">
+      <span class="layerArtwork" aria-hidden="true"><span class="artwork"></span></span>
+      <div>
+        <div class="layerTitle"><p class="filename">音源未選択</p><output for="volume-${number}"></output></div>
+        <input id="volume-${number}" class="volume" type="range" min="0" max="100" aria-label="トラック ${number} の音量" aria-describedby="directNote">
       </div>
-      <label class="level">音量<input class="volume" type="range" min="0" max="100"><output></output></label>
-      <label class="level">シーク<input class="seek" type="range" min="0" max="0" step="any" disabled><output class="seekValue">—</output></label>
-      <p class="note directHint" hidden>直接再生中は端末側で音量を調整してください。</p>
-      <label class="check"><input class="loop" type="checkbox" checked>ループ</label>
+      <button class="mute iconButton" type="button" aria-label="トラック ${number} のミュート" aria-pressed="false">${lineIcon(speakerPath + volumeWaves)}</button>
+      <button class="more iconButton" type="button" aria-label="トラック ${number} の詳細" aria-controls="track-${number}" aria-haspopup="dialog">${lineIcon('M5 12h.01m6.99 0h.01m6.99 0h.01')}</button>
+    </div>`;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sheet trackSheet';
+  dialog.id = 'track-' + number;
+  dialog.setAttribute('aria-labelledby', 'track-title-' + number + ' track-caption-' + number);
+  dialog.innerHTML = `
+    <div class="sheetHandle" aria-hidden="true"></div>
+    <header class="sheetHeader">
+      <span class="artwork" aria-hidden="true"></span>
+      <div>
+        <h2 id="track-title-${number}"></h2>
+        <p id="track-caption-${number}" class="note">トラック ${number}</p>
+      </div>
+      <button class="iconButton" type="button" aria-label="閉じる" data-sheet-close autofocus></button>
+    </header>
+    <button class="play primary" type="button">再生</button>
+    <div>
+      <input class="seek" id="seek-${number}" type="range" aria-label="シーク" min="0" max="0" step="any" disabled>
+      <output class="seekTime" for="seek-${number}">— / —</output>
     </div>
-    <p class="error" role="status"></p>
-    <p class="note saveStatus" role="status"></p>
-    <button class="remove" type="button">曲を取り外す</button>
-    <div class="eq" id="eq-${track.number}" hidden>
-      <h3></h3>
+    <label class="check"><input class="loop" type="checkbox">ループ</label>
+    <div class="eq">
       <div class="row">
         <label class="check"><input type="checkbox">EQ オン</label>
         <button type="button">フラットに戻す</button>
       </div>
       <p class="note"></p>
       <div class="bands"></div>
-    </div>`;
-  const slot = document.createElement('button');
-  slot.type = 'button';
-  slot.className = 'slot';
-  slot.innerHTML = '<span>トラック ' + track.number + '</span><span class="artwork" aria-hidden="true"></span><span class="slotName"></span>';
-  card.id = 'track-' + track.number;
-  slot.setAttribute('aria-controls', card.id);
-  slot.addEventListener('click', () => {
-    if (emptyTrack(track)) {
-      showTab('library', track);
-      byId('libraryTitle').focus();
-      return;
-    }
-    openTrack = openTrack === track ? null : track;
-    showTrackPanels();
+    </div>
+    <p class="error" role="status"></p>
+    <p class="note saveStatus" role="status"></p>
+    <button class="remove" type="button">曲を取り外す</button>`;
+  const backdrop = document.createElement('div');
+  backdrop.className = 'sheetBackdrop';
+  backdrop.hidden = true;
+  document.body.append(backdrop, dialog);
+  const find = selector => group.querySelector(selector);
+  const findInSheet = selector => dialog.querySelector(selector);
+  const add = find('.addSound');
+  const more = find('.more');
+  const sheet = setupSheet(dialog, more, backdrop, () => emptyTrack(track) ? add : more,
+    () => showArtwork(track.ui.sheetArtwork, null));
+  add.addEventListener('click', () => {
+    showTab('library', track);
+    byId('pageTitle').focus();
   });
-  byId('slots').append(slot);
-  const find = selector => card.querySelector(selector);
+  more.addEventListener('click', () => {
+    track.ui.sheetTitle.textContent = track.ui.filename.textContent;
+    sheet.open();
+    if (dialog.open) renderTrackSheet(track);
+  });
+  byId('trackControls').append(group);
   const ui = track.ui = {
-    card, slot, slotName: slot.querySelector('.slotName'), artwork: slot.querySelector('.artwork'),
-    controls: find('.trackActions'), mute: find('.mute'), volumeValue: find('output'), loop: find('.loop'),
-    filename: find('.filename'), error: find('.error'), seek: find('.seek'), seekValue: find('.seekValue'),
-    saveStatus: find('.saveStatus'),
-    play: find('.play'), volume: find('.volume'), eqButton: find('.eqButton'),
-    panel: find('.eq'), directHint: find('.directHint')
+    dialog, sheet, add, more, layer: find('.trackLayer'), artwork: find('.artwork'),
+    artworkFrame: find('.layerArtwork'), mute: find('.mute'), volumeValue: find('output'),
+    volume: find('.volume'), filename: find('.filename'), loop: findInSheet('.loop'),
+    sheetTitle: findInSheet('h2'), sheetArtwork: findInSheet('.artwork'),
+    error: findInSheet('.error'), saveStatus: findInSheet('.saveStatus'),
+    seek: findInSheet('.seek'), seekValue: findInSheet('.seekTime'),
+    play: findInSheet('.play'), panel: findInSheet('.eq')
   };
   ui.seek.addEventListener('input', () => {
     if (ui.seek.disabled || !track.media) return;
@@ -1699,43 +2116,30 @@ function addTrack(track) {
     }
     showControls();
   });
-  const mute = find('.mute');
-  mute.setAttribute('aria-pressed', String(track.muted));
-  mute.addEventListener('click', () => {
+  ui.mute.addEventListener('click', () => {
     track.muted = !track.muted;
-    mute.setAttribute('aria-pressed', String(track.muted));
+    showTrackPanels();
     applyVolume(track);
     save();
   });
-  const volumeValue = find('output');
-  ui.volume.value = track.volume;
-  volumeValue.textContent = track.volume + '%';
   ui.volume.addEventListener('input', () => {
     track.volume = Number(ui.volume.value);
-    volumeValue.textContent = track.volume + '%';
+    ui.volumeValue.textContent = track.volume + '%';
     applyVolume(track);
     save();
   });
-  const loop = find('.loop');
+  const loop = ui.loop;
   loop.checked = track.loop;
   loop.addEventListener('change', () => {
     track.loop = loop.checked;
     if (track.media) track.media.audio.loop = track.loop;
     save();
   });
-  find('.remove').addEventListener('click', () => {
-    if (openEQ === track) openEQ = null;
-    openTrack = null;
+  findInSheet('.remove').addEventListener('click', () => {
+    if (!confirm('トラック ' + number + ' の曲を取り外しますか？ ライブラリからは消えません')) return;
     track.muted = false;
     track.loop = loop.checked = true;
-    mute.setAttribute('aria-pressed', 'false');
     replaceFile(track, null);
-    slot.focus();
-  });
-  ui.eqButton.addEventListener('click', () => {
-    openEQ = openEQ === track ? null : track;
-    if (openEQ) renderEQ(openEQ);
-    showControls();
   });
   const eqToggle = ui.panel.querySelector('input');
   eqToggle.addEventListener('change', () => {
@@ -1749,9 +2153,13 @@ function addTrack(track) {
     renderEQ(track);
     save();
   });
-  byId('trackControls').append(card);
   showArtwork(ui.artwork, 'note');
 }
+
+const masterEQPicker = byId('masterEQPicker');
+masterEQPicker.insertAdjacentHTML('afterbegin', lineIcon('M5 4v5m0 4v7M3 11h4M12 4v10m0 4v2m-2-4h4M19 4v2m0 4v10m-2-12h4'));
+const masterEQSheet = setupSheet(byId('masterEQ'), masterEQPicker, byId('masterEQBackdrop'));
+masterEQPicker.addEventListener('click', masterEQSheet.open);
 
 byId('mode').addEventListener('change', event => changeMode(event.target.value));
 byId('masterEQToggle').addEventListener('change', event => {
@@ -1774,11 +2182,16 @@ byId('master').addEventListener('input', event => {
   if (masterGain) masterGain.gain.value = masterVolume / 100;
   save();
 });
-byId('playAll').addEventListener('click', () => {
-  userStarted = true;
-  playTracks(tracks);
-});
-byId('pauseAll').addEventListener('click', pauseAll);
+function togglePlayback() {
+  if (tracks.some(active)) pauseAll();
+  else {
+    userStarted = true;
+    playTracks(tracks);
+  }
+}
+byId('playAll').addEventListener('click', togglePlayback);
+byId('miniMix').addEventListener('click', () => showTab('player'));
+byId('miniToggle').addEventListener('click', togglePlayback);
 if (mediaSession) {
   for (const [action, handler] of [['play', () => { if (userStarted) playTracks(tracks); }], ['pause', pauseAll]]) {
     try { mediaSession.setActionHandler(action, handler); } catch {}
