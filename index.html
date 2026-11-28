@@ -254,6 +254,7 @@ select { max-width:100%; }
       <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
     </section>
     <div id="trackControls" role="group" aria-label="トラック枠"></div>
+    <p id="mixImportStatus" class="note" role="status"></p>
   </div>
   <aside id="settings" aria-labelledby="pageTitle" hidden>
     <label class="row" for="mode">再生モード
@@ -279,7 +280,7 @@ select { max-width:100%; }
   <aside id="library" aria-labelledby="pageTitle" hidden>
     <div id="importCard">
       <div id="importActions">
-        <label class="file"><span>端末から取り込む</span><input id="deviceFile" type="file"></label>
+        <label class="file"><span>端末から取り込む</span><input id="deviceFile" type="file" multiple></label>
         <button id="driveToggle" type="button" aria-controls="driveLibrary" aria-expanded="false"><span>Google Drive</span></button>
       </div>
       <p id="deviceStatus" class="note" role="status"></p>
@@ -362,7 +363,7 @@ select { max-width:100%; }
     <h2 id="addTitle"></h2>
     <button class="iconButton" type="button" data-sheet-close aria-label="閉じる" autofocus></button>
   </div>
-  <label id="addFileLabel" class="file">端末から取り込む<input id="addFile" type="file"></label>
+  <label id="addFileLabel" class="file">端末から取り込む<input id="addFile" type="file" multiple></label>
   <p id="addStatus" role="status"></p>
   <div id="addSongs" class="songGrid"></div>
 </dialog>
@@ -638,10 +639,9 @@ async function showProtection() {
   byId('protection').textContent = '保存の保護: ' + (protectedStorage ? 'あり' : 'なし');
 }
 
-async function saveSelectedFile(track, file) {
+async function saveSelectedFile(track, file, status = byId('deviceStatus')) {
   const revision = track?.revision;
-  const status = byId('deviceStatus');
-  status.textContent = '端末に保存中…';
+  if (status) status.textContent = '端末に保存中…';
   try {
     await openLibrary();
     requestLibraryProtection();
@@ -668,15 +668,31 @@ async function saveSelectedFile(track, file) {
       track.ui.saveStatus.textContent = '保存済み';
       save();
     }
-    status.textContent = '保存しました';
+    if (status) status.textContent = '保存しました';
     await artwork;
-    refreshOpenLibrary();
+    if (status) refreshOpenLibrary();
+    return true;
   } catch {
-    status.textContent = '端末に保存できませんでした';
+    if (status) status.textContent = '端末に保存できませんでした';
     if (track && track.revision === revision) {
       track.ui.saveStatus.textContent = '保存できませんでした（今回だけ再生できます）';
     }
+    return false;
   }
+}
+
+async function importSelectedFiles(files, status, selectTrack = () => null) {
+  let saved = 0;
+  for (const [index, file] of files.entries()) {
+    status.textContent = `保存中 ${index + 1} / ${files.length}…`;
+    const track = selectTrack(index, file);
+    if (await saveSelectedFile(track, file, null)) saved++;
+  }
+  const failed = files.length - saved;
+  status.textContent = `${saved}曲を保存しました` +
+    (failed ? `。${failed}曲は保存できませんでした` : '');
+  refreshOpenLibrary();
+  return failed;
 }
 
 function requestLibraryProtection() {
@@ -793,6 +809,70 @@ function songArtwork(id) {
 
 const artworkViews = new WeakMap();
 const miniArtwork = [...byId('miniArtwork').children];
+let metadataGeneration = 0;
+let metadataKey;
+let metadataArtwork;
+
+async function makeMetadataArtwork(icon, blob) {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  const colors = getComputedStyle(document.documentElement);
+  const image = new Image();
+  const objectUrl = blob ? URL.createObjectURL(blob) : null;
+  const type = blob ? 'image/jpeg' : 'image/png';
+  try {
+    if (objectUrl) {
+      image.src = objectUrl;
+    } else {
+      const svg = artworkIcon(icon)
+        .replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" ')
+        .replace('currentColor', colors.getPropertyValue('--dim').trim());
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+    await image.decode();
+    context.fillStyle = colors.getPropertyValue('--card').trim();
+    context.fillRect(0, 0, size, size);
+    if (blob) {
+      const side = Math.min(image.naturalWidth, image.naturalHeight);
+      context.drawImage(image, (image.naturalWidth - side) / 2,
+        (image.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+    } else {
+      context.drawImage(image, 96, 96, 320, 320);
+    }
+    const src = canvas.toDataURL(type);
+    return src.startsWith('data:' + type + ';') ? [{ src, sizes: '512x512', type }] : [];
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function updateMediaMetadata() {
+  try {
+    if (!mediaSession || !window.MediaMetadata) return;
+    const title = byId('currentPresetName').textContent;
+    const occupied = tracks.filter(track => track.url);
+    const artist = Array.from(occupied.map(track => track.ui.filename.textContent).join(' · '))
+      .slice(0, 100).join('');
+    const track = occupied[0];
+    const view = track && artworkViews.get(track.ui.artwork);
+    const image = view?.image instanceof Blob ? view.image : null;
+    const icon = artworkIcons.has(view?.icon) ? view.icon : 'note';
+    const artworkKey = [track, track?.revision, icon, image];
+    const key = [title, artist, ...artworkKey];
+    if (metadataKey && key.every((value, index) => value === metadataKey[index])) return;
+    const generation = ++metadataGeneration;
+    if (!metadataKey || artworkKey.some((value, index) => value !== metadataKey[index + 2])) {
+      metadataArtwork = track ? makeMetadataArtwork(icon, image).catch(() => []) : [];
+    }
+    metadataKey = key;
+    const artwork = await metadataArtwork;
+    if (generation === metadataGeneration) {
+      mediaSession.metadata = new window.MediaMetadata({ title, artist, album: 'MultiPlayer', artwork });
+    }
+  } catch {}
+}
 
 function showArtwork(element, icon, image = null) {
   const old = element.querySelector('img');
@@ -847,6 +927,7 @@ function refreshTrackArtwork(track) {
       showArtwork(element, icon, image);
       showMiniArtwork(track);
       showTrackSheetArtwork(track);
+      void updateMediaMetadata();
     }
   }).catch(() => {});
 }
@@ -957,6 +1038,7 @@ function setCurrentPreset(preset) {
     if (currentPreset) localStorage.setItem(currentPresetKey, JSON.stringify(currentPreset));
     else localStorage.removeItem(currentPresetKey);
   } catch {}
+  void updateMediaMetadata();
 }
 
 try {
@@ -1002,7 +1084,7 @@ async function recallPreset(preset) {
   masterVolume = preset.master;
   byId('master').value = masterVolume;
   byId('masterValue').textContent = masterVolume + '%';
-  if (masterGain) masterGain.gain.value = masterVolume / 100;
+  if (masterGain) masterGain.gain.value = volumeGain(masterVolume);
   masterEQ.enabled = preset.masterEQ.enabled;
   preset.masterEQ.bands.forEach((gain, index) => setMasterBand(index, gain));
   if (mode === preset.mode) routeMasterEQ();
@@ -1341,17 +1423,45 @@ async function openAddSheet(track) {
   }
 }
 
-addFile.addEventListener('change', () => {
-  const file = addFile.files[0];
+let mixImportStatusTimer;
+addFile.addEventListener('change', async () => {
+  const files = [...addFile.files];
   addFile.value = '';
   const request = addRequest;
-  if (!file || !request || !canAdd(request)) return;
+  if (!files.length || !request || !canAdd(request) || addFile.disabled) return;
+  const status = byId('mixImportStatus');
+  clearTimeout(mixImportStatusTimer);
+  mixImportStatusTimer = undefined;
+  status.textContent = '';
   try {
-    replaceFile(request.track, file);
+    replaceFile(request.track, files[0]);
     void addSheet.close();
-    void saveSelectedFile(request.track, file);
+    if (files.length === 1) {
+      void saveSelectedFile(request.track, files[0]);
+      return;
+    }
+    addFile.disabled = true;
+    const failed = await importSelectedFiles(files, status, (index, file) => {
+      if (index === 0) return request.track;
+      const track = tracks.find(emptyTrack);
+      if (!track) return null;
+      try {
+        replaceFile(track, file);
+        return track;
+      } catch {
+        return null;
+      }
+    });
+    if (failed === 0) {
+      mixImportStatusTimer = setTimeout(() => {
+        status.textContent = '';
+        mixImportStatusTimer = undefined;
+      }, 6000);
+    }
   } catch {
     addStatus.textContent = 'ファイルを開けませんでした。選び直してください。';
+  } finally {
+    addFile.disabled = false;
   }
 });
 
@@ -1530,12 +1640,13 @@ function refreshOpenLibrary() {
 
 const deviceFile = byId('deviceFile');
 deviceFile.addEventListener('change', async () => {
-  const file = deviceFile.files[0];
+  const files = [...deviceFile.files];
   deviceFile.value = '';
-  if (!file) return;
+  if (!files.length || deviceFile.disabled) return;
   try {
     deviceFile.disabled = true;
-    await saveSelectedFile(null, file);
+    if (files.length === 1) await saveSelectedFile(null, files[0]);
+    else await importSelectedFiles(files, byId('deviceStatus'));
   } catch {
     byId('deviceStatus').textContent = 'ファイルを開けませんでした。選び直してください。';
   } finally {
@@ -1961,10 +2072,12 @@ function report(track, message = '') {
   track.ui.error.textContent = message ? 'トラック ' + track.number + '：' + message : '';
 }
 
+const volumeGain = value => (value / 100) ** 2;
+
 function applyVolume(track) {
   const media = track.media;
   if (!media) return;
-  if (media.gain) media.gain.gain.value = track.muted ? 0 : track.volume / 100;
+  if (media.gain) media.gain.gain.value = track.muted ? 0 : volumeGain(track.volume);
   media.audio.muted = mode === 'direct' && track.muted;
 }
 
@@ -2091,6 +2204,7 @@ function replaceFile(track, file, name = file?.name, libraryId = null) {
   }
   showControls();
   save();
+  void updateMediaMetadata();
 }
 
 function pauseTrack(track) {
@@ -2118,7 +2232,7 @@ function playTracks(selected) {
       if (!context) {
         context = new Context();
         masterGain = context.createGain();
-        masterGain.gain.value = masterVolume / 100;
+        masterGain.gain.value = volumeGain(masterVolume);
         masterGain.connect(context.destination);
         mixGain = context.createGain();
         routeMasterEQ();
@@ -2484,7 +2598,7 @@ function clearSleepTimer() {
 function restoreMasterGain() {
   if (!masterGain) return;
   masterGain.gain.cancelScheduledValues(0);
-  masterGain.gain.value = masterVolume / 100;
+  masterGain.gain.value = volumeGain(masterVolume);
 }
 
 function cancelSleepTimer() {
@@ -2508,7 +2622,7 @@ function checkSleepTimer(volumeChanged = false) {
     const gain = masterGain.gain;
     const now = context.currentTime;
     const seconds = remaining / 1000;
-    const value = masterVolume / 100;
+    const value = volumeGain(masterVolume);
     gain.cancelScheduledValues(now);
     gain.setValueAtTime(value, now);
     gain.setValueAtTime(value, now + Math.max(0, seconds - 30));
@@ -2566,7 +2680,7 @@ byId('masterValue').textContent = masterVolume + '%';
 byId('master').addEventListener('input', event => {
   masterVolume = Number(event.target.value);
   byId('masterValue').textContent = masterVolume + '%';
-  if (masterGain && sleepTimer?.fadeGain !== masterGain) masterGain.gain.value = masterVolume / 100;
+  if (masterGain && sleepTimer?.fadeGain !== masterGain) masterGain.gain.value = volumeGain(masterVolume);
   checkSleepTimer(true);
   save();
 });
@@ -2593,6 +2707,7 @@ const remembered = tracks.filter(track => track.libraryId);
 for (const track of tracks) addTrack(track);
 for (const track of remembered) restoreTrack(track);
 showControls();
+void updateMediaMetadata();
 </script>
 </body>
 </html>
