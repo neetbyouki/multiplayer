@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/style; media-src blob:; img-src data:; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/style; media-src blob:; img-src data: blob:; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com; base-uri &#39;none&#39;; form-action &#39;none&#39;">
 <link rel="icon" href="data:,">
 <title>MultiPlayer</title>
 <style>
@@ -56,6 +56,13 @@ select { max-width:100%; }
 #driveLibrary { margin-top:14px; }
 .libraryEntry { border-top:1px solid var(--line); padding-block:8px; }
 .libraryEntry .row { margin-top:6px; }
+.artwork { display:inline-grid; flex:none; place-items:center; width:44px; height:44px; overflow:hidden; border-radius:8px; background:var(--bg); color:var(--accent); }
+.artwork svg { width:24px; height:24px; }
+.artwork img { width:44px; height:44px; object-fit:cover; }
+.artworkOptions { border:0; padding:0; margin:0; min-width:0; }
+.artworkOptions button { display:inline-flex; align-items:center; gap:4px; }
+.artworkOptions svg { width:22px; height:22px; }
+#presetName { flex:1 1 12rem; min-width:0; min-height:44px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
 .saveStatus:empty { display:none; }
 #driveSettings label { display:grid; gap:4px; margin-top:7px; }
 #driveSettings input { min-height:44px; min-width:0; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); }
@@ -119,6 +126,15 @@ select { max-width:100%; }
     <p id="libraryUsage" class="note"></p>
     <p id="libraryStatus" class="note" role="status"></p>
     <div id="libraryEntries"></div>
+    <section aria-labelledby="presetTitle">
+      <h3 id="presetTitle">プリセット</h3>
+      <form id="presetForm" class="row">
+        <input id="presetName" aria-label="プリセット名" placeholder="プリセット名" required maxlength="100">
+        <button type="submit">今の設定を保存</button>
+      </form>
+      <p id="presetStatus" class="note" role="status"></p>
+      <div id="presetEntries"></div>
+    </section>
     <section id="driveLibrary" aria-labelledby="driveTitle">
       <h3 id="driveTitle">Google Drive の曲</h3>
       <button id="driveConnect" type="button">Google Drive に接続</button>
@@ -170,7 +186,7 @@ const tracks = Array.from({ length: 4 }, (_, index) => {
     number: index + 1, volume: bounded(saved?.volume, 0, 100, 65), eq: saved?.eq !== false,
     bands: frequencies.map((_, band) => bounded(saved?.bands?.[band], -12, 12, 0)),
     libraryId: typeof saved?.libraryId === 'string' ? saved.libraryId : null,
-    revision: 0, muted: false, loop: true, url: null, media: null, ui: null
+    revision: 0, muted: saved?.muted === true, loop: saved?.loop !== false, url: null, media: null, ui: null
   };
 });
 let mode = modeNotes.has(stored?.mode) ? stored.mode : 'standard';
@@ -190,14 +206,18 @@ let userStarted = false;
 let mediaSession;
 try { mediaSession = navigator.mediaSession; } catch {}
 
+function playerSettings() {
+  return {
+    mode, master: masterVolume, masterEQ,
+    slots: tracks.map(({ volume, eq, bands, libraryId, muted, loop }) =>
+      ({ volume, eq, bands, libraryId, muted, loop }))
+  };
+}
+
 function save() {
   if (!storageAvailable) return;
   try {
-    localStorage.setItem(storageKey, JSON.stringify({
-      mode, master: masterVolume,
-      masterEQ,
-      slots: tracks.map(({ volume, eq, bands, libraryId }) => ({ volume, eq, bands, libraryId }))
-    }));
+    localStorage.setItem(storageKey, JSON.stringify(playerSettings()));
   } catch { storageDenied(); }
 }
 
@@ -212,15 +232,19 @@ let libraryRefresh = 0;
 function openLibrary() {
   if (!libraryDatabase) {
     libraryDatabase = new Promise((resolve, reject) => {
-      const request = indexedDB.open("multiplayer-library-v1", 2);
+      const request = indexedDB.open("multiplayer-library-v1", 3);
       request.onupgradeneeded = event => {
         const db = request.result;
-        const songs = event.oldVersion
-          ? request.transaction.objectStore("songs")
-          : db.createObjectStore("songs", { keyPath: "id" });
-        if (event.oldVersion) songs.deleteIndex("file");
-        else db.createObjectStore("blobs");
-        songs.createIndex("file", ["name", "size"]);
+        if (event.oldVersion < 2) {
+          const songs = event.oldVersion
+            ? request.transaction.objectStore("songs")
+            : db.createObjectStore("songs", { keyPath: "id" });
+          if (event.oldVersion) songs.deleteIndex("file");
+          else db.createObjectStore("blobs");
+          songs.createIndex("file", ["name", "size"]);
+        }
+        db.createObjectStore('artwork');
+        db.createObjectStore('presets', { keyPath: 'id', autoIncrement: true });
       };
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('IndexedDB blocked'));
@@ -276,12 +300,15 @@ async function saveSelectedFile(track, file) {
       };
     });
     if (deletingSongs.has(id)) throw new Error('Song is being deleted');
+    const artwork = songArtwork(id);
     if (track && track.revision === revision) {
       track.libraryId = id;
+      refreshTrackArtwork(track);
       track.ui.saveStatus.textContent = '保存済み';
       save();
     }
     status.textContent = '保存しました';
+    await artwork;
     refreshOpenLibrary();
   } catch {
     status.textContent = '端末に保存できませんでした';
@@ -306,6 +333,219 @@ function readLibraryStore(store, read) {
   });
 }
 
+const artworkIcons = new Map([
+  ['rain', ['雨', 'M7 14a4 4 0 1 1 .7-8A5 5 0 0 1 17 8h1a3 3 0 0 1 0 6M7 17l-1 3m6-3-1 3m6-3-1 3']],
+  ['fire', ['焚き火', 'M12 3c1 5-3 6-3 10-2-1-2-3-2-3-5 6-1 11 5 11s9-5 5-10c0 3-2 3-2 3 1-5-1-8-3-11zM12 21c-3-2-1-4 0-6 2 2 3 4 0 6z']],
+  ['waves', ['波', 'M3 8c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 14c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 20c3 0 3-3 6-3s3 3 6 3 3-3 6-3']],
+  ['wind', ['風', 'M3 8h12a2.5 2.5 0 1 0-2.5-2.5M3 12h16a2 2 0 1 0-2-2M3 16h9a2.5 2.5 0 1 1-2.5 2.5']],
+  ['forest', ['森', 'M9 3l-5 7h3l-5 7h14l-5-7h3zM9 17v4m7-15 4 5h-2l4 6h-3m0 0v4']],
+  ['cafe', ['カフェ', 'M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zm13 1h2a2.5 2.5 0 0 1 0 5h-2M3 22h16M9 3v3m4-3v3']],
+  ['asmr', ['ささやき（ASMR）', 'M6 11a3 3 0 0 0 6 0V6a3 3 0 0 0-6 0zm-3 0a6 6 0 0 0 12 0m-6 6v4m-3 0h6m5-13 3-2m-3 6h4m-4 4 3 2']],
+  ['noise', ['ホワイトノイズ', 'M3 10v4m3-7v10m3-14v18m3-13v8m3-10v12m3-15v18m3-12v6']],
+  ['note', ['音符', 'M9 18V6l11-3v12M9 18c0 3-6 4-6 1s6-4 6-1zm11-3c0 3-6 4-6 1s6-4 6-1z']]
+]);
+
+function artworkIcon(key) {
+  const [, path] = artworkIcons.get(key) ?? artworkIcons.get('note');
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+}
+
+function syncsafe(bytes, offset) {
+  let size = 0;
+  for (let index = offset; index < offset + 4; index++) {
+    if (bytes[index] & 0x80) return -1;
+    size = size * 128 + bytes[index];
+  }
+  return size;
+}
+
+function apicImage(frame) {
+  const encoding = frame[0];
+  if (encoding > 3) return null;
+  const mimeEnd = frame.indexOf(0, 1);
+  if (mimeEnd < 0 || mimeEnd > 11) return null;
+  const mime = new TextDecoder().decode(frame.subarray(1, mimeEnd)).toLowerCase();
+  if (mime !== 'image/jpeg' && mime !== 'image/png') return null;
+  const step = encoding === 1 || encoding === 2 ? 2 : 1;
+  for (let end = mimeEnd + 2; end + step <= frame.length; end += step) {
+    if (frame[end] !== 0 || (step === 2 && frame[end + 1] !== 0)) continue;
+    const image = frame.subarray(end + step);
+    if (image.length > 2 * 1024 * 1024) return null;
+    const signature = mime === 'image/png' ? [137, 80, 78, 71, 13, 10, 26, 10] : [255, 216, 255];
+    return signature.every((byte, index) => image[index] === byte) ? new Blob([image], { type: mime }) : null;
+  }
+  return null;
+}
+
+async function extractArtwork(blob) {
+  if (!blob || blob.size < 10) return null;
+  const header = new Uint8Array(await blob.slice(0, 10).arrayBuffer());
+  const version = header[3];
+  if (header[0] !== 73 || header[1] !== 68 || header[2] !== 51 ||
+      (version !== 3 && version !== 4) || (header[5] & 0xc0)) return null;
+  const size = syncsafe(header, 6);
+  if (size < 10 || size > 5 * 1024 * 1024 || 10 + size > blob.size) return null;
+  const tag = new Uint8Array(await blob.slice(10, 10 + size).arrayBuffer());
+  const view = new DataView(tag.buffer);
+  for (let offset = 0; offset + 10 <= tag.length;) {
+    const name = tag.subarray(offset, offset + 4);
+    if (!name.every(byte => (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57))) break;
+    const length = version === 4 ? syncsafe(tag, offset + 4) : view.getUint32(offset + 4);
+    const start = offset + 10;
+    if (length <= 0 || length > tag.length - start) break;
+    if (name[0] === 65 && name[1] === 80 && name[2] === 73 && name[3] === 67 && !tag[offset + 9]) {
+      const image = apicImage(tag.subarray(start, start + length));
+      if (image) return image;
+    }
+    offset = start + length;
+  }
+  return null;
+}
+
+const pendingArtwork = new Map();
+let artworkQueue = Promise.resolve();
+
+function songArtwork(id) {
+  if (pendingArtwork.has(id)) return pendingArtwork.get(id);
+  const job = artworkQueue.then(async () => {
+    const cached = await readLibraryStore('artwork', store => store.get(id));
+    if (cached !== undefined) return cached;
+    const song = await readLibraryStore('songs', store => store.get(id));
+    if (!song) return null;
+    const blob = await readLibraryStore('blobs', store => store.get(id));
+    const image = await extractArtwork(blob).catch(() => null);
+    await libraryTransaction(['songs', 'artwork'], 'readwrite', transaction => {
+      const request = transaction.objectStore('songs').get(id);
+      request.onsuccess = () => {
+        if (request.result?.savedAt === song.savedAt) transaction.objectStore('artwork').put(image, id);
+      };
+    }).catch(() => {});
+    return image;
+  }).catch(() => null).finally(() => {
+    if (pendingArtwork.get(id) === job) pendingArtwork.delete(id);
+  });
+  pendingArtwork.set(id, job);
+  artworkQueue = job;
+  return job;
+}
+
+const artworkViews = new WeakMap();
+function showArtwork(element, icon, image = null) {
+  const old = element.querySelector('img');
+  if (old) URL.revokeObjectURL(old.src);
+  element.innerHTML = artworkIcon(icon);
+  if (!image) return;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.addEventListener('error', () => {
+    if (img.parentElement === element) showArtwork(element, icon);
+  }, { once: true });
+  img.src = URL.createObjectURL(image);
+  element.replaceChildren(img);
+}
+
+function refreshTrackArtwork(track) {
+  const { libraryId, revision } = track;
+  const element = track.ui.artwork;
+  const view = {};
+  artworkViews.set(element, view);
+  showArtwork(element, 'note');
+  if (!libraryId) return;
+  const current = () => track.revision === revision && artworkViews.get(element) === view;
+  readLibraryStore('songs', store => store.get(libraryId)).then(async song => {
+    if (!song || !current()) return;
+    const icon = song.artworkChoice ?? 'cover';
+    const image = icon === 'cover' ? await songArtwork(libraryId) : null;
+    if (current()) showArtwork(element, icon, image);
+  }).catch(() => {});
+}
+
+const artworkObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    artworkObserver.unobserve(entry.target);
+    artworkViews.get(entry.target)?.load();
+  }
+});
+
+function clearLibraryArtwork(container) {
+  for (const element of container.querySelectorAll('.artwork')) {
+    artworkObserver.unobserve(element);
+    artworkViews.delete(element);
+    showArtwork(element, 'note');
+  }
+}
+
+function setupLibraryArtwork(row, song) {
+  const element = row.querySelector('.artwork');
+  const toggle = row.querySelector('.editArtwork');
+  const choices = row.querySelector('.artworkOptions');
+  const cover = choices.querySelector('button');
+  let selected = song.artworkChoice ?? 'cover';
+  let image;
+  let loading = false;
+  function render() {
+    showArtwork(element, selected, selected === 'cover' ? image : null);
+    cover.hidden = !image;
+    for (const button of choices.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.value === selected || (!image && selected === 'cover' && button.value === 'note')));
+    }
+  }
+  for (const [key, [label]] of artworkIcons) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.value = key;
+    button.innerHTML = artworkIcon(key) + label;
+    choices.append(button);
+  }
+  const view = {
+    songId: song.id,
+    async load() {
+      if (loading || image !== undefined) return;
+      loading = true;
+      image = await songArtwork(song.id);
+      if (artworkViews.get(element) === view) render();
+    },
+    select(value) {
+      selected = value;
+      render();
+    }
+  };
+  artworkViews.set(element, view);
+  artworkObserver.observe(element);
+  render();
+  toggle.addEventListener('click', () => {
+    choices.hidden = !choices.hidden;
+    toggle.setAttribute('aria-expanded', String(!choices.hidden));
+    if (!choices.hidden && image === undefined) view.load();
+  });
+  choices.addEventListener('click', async event => {
+    const button = event.target.closest('button');
+    if (!button || deletingSongs.has(song.id)) return;
+    choices.disabled = true;
+    try {
+      await libraryTransaction(['songs'], 'readwrite', transaction => {
+        const store = transaction.objectStore('songs');
+        const request = store.get(song.id);
+        request.onsuccess = () => {
+          if (request.result) store.put({ ...request.result, artworkChoice: button.value });
+        };
+      });
+      for (const track of tracks.filter(track => track.libraryId === song.id)) refreshTrackArtwork(track);
+      // 保存済み一覧と Drive 一覧に同じ曲が表示されることがある。
+      for (const other of document.querySelectorAll('.artwork')) {
+        const otherView = artworkViews.get(other);
+        if (otherView?.songId === song.id) otherView.select(button.value);
+      }
+    } catch {
+      byId('libraryStatus').textContent = 'アイコンを保存できませんでした';
+    } finally {
+      choices.disabled = false;
+    }
+  });
+}
+
 async function restoreTrack(track) {
   const { libraryId, revision } = track;
   try {
@@ -324,6 +564,158 @@ async function restoreTrack(track) {
     if (track.revision === revision) report(track, missingSong);
   }
 }
+
+const presetVersion = 1;
+const presetForm = byId('presetForm');
+const presetEntries = byId('presetEntries');
+const presetStatus = byId('presetStatus');
+let presetBusy = false;
+let presetRefresh = 0;
+
+function presetSnapshot() {
+  const settings = playerSettings();
+  return {
+    version: presetVersion,
+    ...settings,
+    masterEQ: { enabled: masterEQ.enabled, bands: [...masterEQ.bands] },
+    slots: settings.slots.map((slot, index) => ({
+      ...slot, bands: [...slot.bands], name: slot.libraryId ? tracks[index].ui.filename.textContent : null
+    }))
+  };
+}
+
+async function recallPreset(preset) {
+  if (preset.version !== presetVersion) throw new Error('Unsupported preset version');
+  const wasPlaying = tracks.some(active);
+  const confirmPause = () => window.confirm('再生を止めてから呼び出します。続けますか？');
+  if (wasPlaying && !confirmPause()) return '';
+  const requests = await libraryTransaction(['songs', 'blobs'], 'readonly', (transaction, result) => {
+    result(preset.slots.map(slot => slot.libraryId && {
+      song: transaction.objectStore('songs').get(slot.libraryId),
+      blob: transaction.objectStore('blobs').get(slot.libraryId)
+    }));
+  });
+  const songs = requests.map(request =>
+    request?.song.result && request.blob.result ? { ...request.song.result, blob: request.blob.result } : null);
+  const missing = preset.slots.flatMap((slot, index) => slot.libraryId &&
+    (!songs[index] || deletingSongs.has(slot.libraryId)) ? [index] : []);
+  if (!wasPlaying && tracks.some(active) && !confirmPause()) return '';
+  if (missing.length && !window.confirm(missing.map(index =>
+    '見つからない曲: ' + (preset.slots[index].name ?? preset.slots[index].libraryId)
+  ).join('\n') + '\n欠損した枠を空にして呼び出しますか？')) return '';
+
+  pauseAll();
+  masterVolume = preset.master;
+  byId('master').value = masterVolume;
+  byId('masterValue').textContent = masterVolume + '%';
+  if (masterGain) masterGain.gain.value = masterVolume / 100;
+  masterEQ.enabled = preset.masterEQ.enabled;
+  preset.masterEQ.bands.forEach((gain, index) => setMasterBand(index, gain));
+  if (mode === preset.mode) routeMasterEQ();
+  else changeMode(preset.mode);
+  renderMasterEQ();
+  for (const [index, track] of tracks.entries()) {
+    const { volume, muted, loop, eq, bands } = preset.slots[index];
+    const song = missing.includes(index) ? null : songs[index];
+    Object.assign(track, { volume, muted, loop, eq, bands: [...bands] });
+    track.ui.volume.value = volume;
+    track.ui.volumeValue.textContent = volume + '%';
+    track.ui.mute.setAttribute('aria-pressed', String(muted));
+    track.ui.loop.checked = loop;
+    replaceFile(track, song?.blob, song?.name, song?.id ?? null);
+  }
+  save();
+  return 'プリセットを呼び出しました';
+}
+
+async function runPresetAction(action) {
+  if (presetBusy) return;
+  presetBusy = true;
+  presetStatus.textContent = '';
+  try {
+    const message = await action();
+    presetStatus.textContent = message;
+    await refreshPresets();
+  } catch {
+    presetStatus.textContent = 'プリセットの操作に失敗しました';
+  } finally {
+    presetBusy = false;
+  }
+}
+
+function writePreset(write) {
+  return libraryTransaction(['presets'], 'readwrite', transaction => write(transaction.objectStore('presets')));
+}
+
+function updatePreset(id, changes) {
+  return writePreset(store => {
+    const request = store.get(id);
+    request.onsuccess = () => {
+      if (request.result) store.put({ ...request.result, ...changes });
+      else store.transaction.abort();
+    };
+  });
+}
+
+function renderPreset(preset) {
+  const row = document.createElement('div');
+  row.className = 'libraryEntry';
+  const name = document.createElement('p');
+  name.textContent = preset.name;
+  const buttons = document.createElement('div');
+  buttons.className = 'row';
+  const actions = [
+    ['呼び出し', () => recallPreset(preset)],
+    ['上書き', async () => {
+      if (!window.confirm('「' + preset.name + '」を今の設定で上書きしますか？')) return '';
+      await updatePreset(preset.id, presetSnapshot());
+      return 'プリセットを上書きしました';
+    }],
+    ['名前を変更', async () => {
+      const next = window.prompt('プリセット名', preset.name)?.trim().slice(0, 100);
+      if (!next || next === preset.name) return '';
+      await updatePreset(preset.id, { name: next });
+      return '名前を変更しました';
+    }],
+    ['削除', async () => {
+      if (!window.confirm('「' + preset.name + '」を削除しますか？')) return '';
+      await writePreset(store => store.delete(preset.id));
+      return 'プリセットを削除しました';
+    }]
+  ];
+  for (const [label, action] of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('aria-label', preset.name + ' · ' + label);
+    button.addEventListener('click', () => runPresetAction(action));
+    buttons.append(button);
+  }
+  row.append(name, buttons);
+  return row;
+}
+
+async function refreshPresets() {
+  const revision = ++presetRefresh;
+  try {
+    const presets = await readLibraryStore('presets', store => store.getAll());
+    if (revision === presetRefresh) presetEntries.replaceChildren(...presets.map(renderPreset));
+  } catch {
+    if (revision === presetRefresh) presetStatus.textContent = 'プリセットを読み込めませんでした';
+  }
+}
+
+presetForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const input = byId('presetName');
+  const name = input.value.trim();
+  if (!name) return;
+  runPresetAction(async () => {
+    await writePreset(store => store.add({ ...presetSnapshot(), name }));
+    if (input.value.trim() === name) input.value = '';
+    return 'プリセットを保存しました';
+  });
+});
 
 const formatMB = bytes => new Intl.NumberFormat('ja-JP', {
   maximumFractionDigits: 2
@@ -346,6 +738,7 @@ function showTab(id, target = null) {
   if (id === 'library') {
     updateLibraryTargets();
     refreshLibrary();
+    refreshPresets();
   }
   if (id === 'settings') showProtection();
   window.scrollTo(0, 0);
@@ -383,13 +776,18 @@ function renderLibraryEntry(song, allowDelete = true) {
   const row = document.createElement('div');
   row.className = 'libraryEntry';
   row.innerHTML = `
-    <p class="filename"></p>
+    <div class="row"><span class="artwork" aria-hidden="true"></span><p class="filename"></p></div>
+    <button class="editArtwork" type="button" aria-expanded="false">アイコンを変える</button>
+    <fieldset class="row artworkOptions" aria-label="アイコンを選ぶ" hidden>
+      <button type="button" value="cover" hidden>埋め込み画像</button>
+    </fieldset>
     <div class="row">
       <select><option value="">割り当て先を自動で選ぶ</option></select>
       <button class="assignSong" type="button">入れる</button>
       <button class="deleteSong" type="button">削除</button>
     </div>`;
   row.querySelector('.filename').textContent = song.name + ' · ' + formatMB(song.size);
+  setupLibraryArtwork(row, song);
   const select = row.querySelector('select');
   select.setAttribute('aria-label', song.name + ' の割り当て先');
   for (const track of tracks) select.add(new Option('トラック ' + track.number, track.number));
@@ -436,9 +834,10 @@ function renderLibraryEntry(song, allowDelete = true) {
       for (const track of tracks) {
         if (track.libraryId === song.id) replaceFile(track, null);
       }
-      await libraryTransaction(['songs', 'blobs'], 'readwrite', transaction => {
+      await libraryTransaction(['songs', 'blobs', 'artwork'], 'readwrite', transaction => {
         transaction.objectStore('songs').delete(song.id);
         transaction.objectStore('blobs').delete(song.id);
+        transaction.objectStore('artwork').delete(song.id);
       });
     } catch {
       message = '削除できませんでした';
@@ -463,11 +862,13 @@ async function refreshLibrary(message = '') {
     songs.sort((a, b) => b.savedAt - a.savedAt);
     total.textContent = '合計 ' + formatMB(songs.reduce((sum, song) => sum + song.size, 0));
     status.textContent = message || (songs.length ? '' : '保存済みの曲はありません');
+    clearLibraryArtwork(entries);
     entries.replaceChildren(...songs.map(song => renderLibraryEntry(song)));
     renderDriveEntries(songs);
     updateLibraryTargets();
   } catch {
     if (revision !== libraryRefresh) return;
+    clearLibraryArtwork(entries);
     entries.replaceChildren();
     renderDriveEntries([]);
     total.textContent = usage.textContent = '';
@@ -716,6 +1117,7 @@ function renderDriveEntries(songs) {
   driveNext.hidden = !driveToken || (driveListLoaded && !drivePageToken);
   driveNext.textContent = driveListLoaded ? "次の曲を表示" : "一覧を取得";
   driveProgressLabel = null;
+  clearLibraryArtwork(driveEntries);
   driveEntries.replaceChildren(...driveFiles.map(file => {
     const song = driveSaved.get(file.id);
     const updated = song && driveHasUpdate(file, song);
@@ -792,7 +1194,7 @@ async function readDriveAudio(response, file) {
 }
 
 async function saveDriveAudio(file, id, blob, previous) {
-  const saved = await libraryTransaction(["songs", "blobs"], "readwrite", (transaction, result) => {
+  const saved = await libraryTransaction(["songs", "blobs", "artwork"], "readwrite", (transaction, result) => {
     const songs = transaction.objectStore("songs");
     const request = songs.get(id);
     request.onsuccess = () => {
@@ -803,16 +1205,21 @@ async function saveDriveAudio(file, id, blob, previous) {
       }
       if (!current || driveHasUpdate(file, current)) {
         songs.put({
+          ...current,
           id, driveId: file.id, name: file.name, size: blob.size, type: blob.type,
           modifiedTime: file.modifiedTime ?? null, md5Checksum: file.md5Checksum ?? null,
           savedAt: Date.now()
         });
         transaction.objectStore("blobs").put(blob, id);
+        transaction.objectStore('artwork').delete(id);
       }
       result(true);
     };
   });
   if (!saved) throw new Error("Song was deleted");
+  pendingArtwork.delete(id);
+  await songArtwork(id);
+  for (const track of tracks.filter(track => track.libraryId === id)) refreshTrackArtwork(track);
 }
 
 async function downloadDriveFile(file) {
@@ -1009,6 +1416,7 @@ function replaceFile(track, file, name = file?.name, libraryId = null) {
   track.revision++;
   track.ui.saveStatus.textContent = libraryId ? '保存済み' : '';
   track.ui.filename.textContent = file ? name : '音源未選択';
+  refreshTrackArtwork(track);
   showSeek(track);
   report(track);
   if (url) makeMedia(track);
@@ -1212,6 +1620,7 @@ function showTrackPanels() {
     const { slot, slotName, card, controls } = track.ui;
     const empty = emptyTrack(track);
     const expanded = openTrack === track && !empty;
+    track.ui.artwork.hidden = empty;
     slotName.textContent = empty ? '＋' : track.url ? track.ui.filename.textContent : '保存済みの割り当て';
     slot.setAttribute('aria-expanded', String(expanded));
     slot.setAttribute('aria-label', 'トラック ' + track.number + (empty ? ' に曲を追加' : ' · ' + slotName.textContent));
@@ -1252,7 +1661,7 @@ function addTrack(track) {
   const slot = document.createElement('button');
   slot.type = 'button';
   slot.className = 'slot';
-  slot.innerHTML = '<span>トラック ' + track.number + '</span><span class="slotName"></span>';
+  slot.innerHTML = '<span>トラック ' + track.number + '</span><span class="artwork" aria-hidden="true"></span><span class="slotName"></span>';
   card.id = 'track-' + track.number;
   slot.setAttribute('aria-controls', card.id);
   slot.addEventListener('click', () => {
@@ -1267,7 +1676,8 @@ function addTrack(track) {
   byId('slots').append(slot);
   const find = selector => card.querySelector(selector);
   const ui = track.ui = {
-    card, slot, slotName: slot.querySelector('.slotName'), controls: find('.trackActions'),
+    card, slot, slotName: slot.querySelector('.slotName'), artwork: slot.querySelector('.artwork'),
+    controls: find('.trackActions'), mute: find('.mute'), volumeValue: find('output'), loop: find('.loop'),
     filename: find('.filename'), error: find('.error'), seek: find('.seek'), seekValue: find('.seekValue'),
     saveStatus: find('.saveStatus'),
     play: find('.play'), volume: find('.volume'), eqButton: find('.eqButton'),
@@ -1290,10 +1700,12 @@ function addTrack(track) {
     showControls();
   });
   const mute = find('.mute');
+  mute.setAttribute('aria-pressed', String(track.muted));
   mute.addEventListener('click', () => {
     track.muted = !track.muted;
     mute.setAttribute('aria-pressed', String(track.muted));
     applyVolume(track);
+    save();
   });
   const volumeValue = find('output');
   ui.volume.value = track.volume;
@@ -1305,9 +1717,11 @@ function addTrack(track) {
     save();
   });
   const loop = find('.loop');
+  loop.checked = track.loop;
   loop.addEventListener('change', () => {
     track.loop = loop.checked;
     if (track.media) track.media.audio.loop = track.loop;
+    save();
   });
   find('.remove').addEventListener('click', () => {
     if (openEQ === track) openEQ = null;
@@ -1336,6 +1750,7 @@ function addTrack(track) {
     save();
   });
   byId('trackControls').append(card);
+  showArtwork(ui.artwork, 'note');
 }
 
 byId('mode').addEventListener('change', event => changeMode(event.target.value));
