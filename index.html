@@ -151,6 +151,9 @@ select { max-width:100%; }
 }
 .layerTitle { display:flex; align-items:center; gap:8px; }
 .layerTitle .filename { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+.swayIndicator { flex:none; color:var(--dim); }
+.swayIndicator .lineIcon { display:block; width:16px; height:16px; }
+.swaySettings > label:not(.check),.swaySettings > output { display:block; }
 .layerTitle output { color:var(--dim); font-size:.875rem; }
 .addSound { width:100%; min-height:80px; border-style:dashed; }
 .trackSheet > * + * { margin-top:8px; }
@@ -545,12 +548,27 @@ try {
 
 const bounded = (value, min, max, fallback) => Number.isFinite(value)
   ? Math.round(Math.min(max, Math.max(min, value))) : fallback;
+
+function normalizeSway(saved) {
+  const round = (value, min, max, fallback) => Number.isFinite(value)
+    ? bounded(value / 5, min / 5, max / 5, fallback / 5) * 5 : fallback;
+  const shortest = round(saved?.minSeconds, 20, 180, 30);
+  const longest = round(saved?.maxSeconds, 20, 180, 120);
+  return {
+    enabled: saved?.enabled === true,
+    minSeconds: Math.min(shortest, longest),
+    maxSeconds: Math.max(shortest, longest),
+    depthPercent: round(saved?.depthPercent, 0, 80, 40)
+  };
+}
+
 const tracks = Array.from({ length: 4 }, (_, index) => {
   const saved = stored?.slots?.[index];
   return {
     number: index + 1, volume: bounded(saved?.volume, 0, 100, 65), eq: saved?.eq !== false,
     bands: frequencies.map((_, band) => bounded(saved?.bands?.[band], -12, 12, 0)),
     libraryId: typeof saved?.libraryId === 'string' ? saved.libraryId : null,
+    sway: normalizeSway(saved?.sway),
     revision: 0, muted: saved?.muted === true, loop: saved?.loop !== false, url: null, media: null, ui: null
   };
 });
@@ -571,8 +589,8 @@ try { mediaSession = navigator.mediaSession; } catch {}
 function playerSettings() {
   return {
     mode, master: masterVolume, masterEQ,
-    slots: tracks.map(({ volume, eq, bands, libraryId, muted, loop }) =>
-      ({ volume, eq, bands, libraryId, muted, loop }))
+    slots: tracks.map(({ volume, eq, bands, libraryId, muted, loop, sway }) =>
+      ({ volume, eq, bands, libraryId, muted, loop, sway: { ...sway } }))
   };
 }
 
@@ -905,6 +923,7 @@ function renderTrackSheet(track) {
   track.ui.sheetTitle.textContent = track.ui.filename.textContent;
   showTrackSheetArtwork(track);
   showSeek(track);
+  renderSway(track);
   renderEQ(track);
 }
 
@@ -1091,9 +1110,9 @@ async function recallPreset(preset) {
   else changeMode(preset.mode);
   renderMasterEQ();
   for (const [index, track] of tracks.entries()) {
-    const { volume, muted, loop, eq, bands } = preset.slots[index];
+    const { volume, muted, loop, eq, bands, sway } = preset.slots[index];
     const song = missing.includes(index) ? null : songs[index];
-    Object.assign(track, { volume, muted, loop, eq, bands: [...bands] });
+    Object.assign(track, { volume, muted, loop, eq, bands: [...bands], sway: normalizeSway(sway) });
     track.ui.loop.checked = loop;
     replaceFile(track, song?.blob, song?.name, song?.id ?? null);
   }
@@ -1559,7 +1578,10 @@ songRemove.addEventListener('click', async () => {
       transaction.objectStore('artwork').delete(song.id);
     });
     for (const track of tracks) {
-      if (track.libraryId === song.id) replaceFile(track, null);
+      if (track.libraryId === song.id) {
+        track.sway = normalizeSway();
+        replaceFile(track, null);
+      }
     }
     if (songMenu === menu) {
       menu.deleted = true;
@@ -2081,6 +2103,99 @@ function applyVolume(track) {
   media.audio.muted = mode === 'direct' && track.muted;
 }
 
+const swayTimeConstant = 0.2;
+const swayFadeTime = swayTimeConstant * 7;
+
+function startSwayOscillator(context, param, now) {
+  const oscillator = context.createOscillator();
+  const depth = context.createGain();
+  depth.gain.value = 0;
+  oscillator.connect(depth);
+  depth.connect(param);
+  oscillator.start(now);
+  return { oscillator, depth, stopping: false };
+}
+
+function stopSwayOscillator(modulation) {
+  if (!modulation) return;
+  const { oscillator, depth } = modulation;
+  oscillator.onended = null;
+  if (!modulation.stopping || oscillator.context.currentTime < modulation.stopTime) oscillator.stop();
+  oscillator.disconnect();
+  depth.disconnect();
+}
+
+function fadeSwayOscillator(modulation, param, target, now, finish) {
+  const end = now + swayFadeTime;
+  modulation.stopping = true;
+  modulation.stopTime = end;
+  modulation.depth.gain.setTargetAtTime(0, now, swayTimeConstant);
+  param.setTargetAtTime(target, now, swayTimeConstant);
+  modulation.depth.gain.setValueAtTime(0, end);
+  param.setValueAtTime(target, end);
+  modulation.oscillator.onended = () => {
+    stopSwayOscillator(modulation);
+    finish();
+  };
+  modulation.oscillator.stop(end);
+}
+
+function applySway(track) {
+  const media = track.media;
+  if (!media?.swayGain) return;
+  const { enabled, minSeconds, maxSeconds, depthPercent } = track.sway;
+  const { context, gain } = media.swayGain;
+  const now = context.currentTime;
+  const depth = enabled ? depthPercent / 200 : 0;
+  if (media.swayMain?.stopping) return;
+  if (!depth) {
+    if (media.swayMain) {
+      fadeSwayOscillator(media.swayMain, gain, 1, now, () => {
+        stopSwayOscillator(media.swayRate);
+        media.swayMain = media.swayRate = null;
+        if (track.media === media) applySway(track);
+      });
+      const rate = media.swayRate;
+      if (rate && !rate.stopping) {
+        rate.stopping = true;
+        rate.stopTime = media.swayMain.stopTime;
+        rate.oscillator.stop(rate.stopTime);
+      }
+    }
+    return;
+  }
+
+  const low = 1 / maxSeconds;
+  const high = 1 / minSeconds;
+  const center = (low + high) / 2;
+  const spread = (high - low) / 2;
+  if (!media.swayMain) {
+    media.swayMain = startSwayOscillator(context, gain, now);
+    media.swayMain.oscillator.frequency.value = center;
+  }
+  const { oscillator, depth: depthGain } = media.swayMain;
+  // Identical automation keeps the sum of the baseline and peak modulation at 1.
+  gain.setTargetAtTime(1 - depth, now, swayTimeConstant);
+  depthGain.gain.setTargetAtTime(depth, now, swayTimeConstant);
+
+  if (media.swayRate?.stopping) return;
+  if (!spread && media.swayRate) {
+    fadeSwayOscillator(media.swayRate, oscillator.frequency, center, now, () => {
+      media.swayRate = null;
+      if (track.media === media) applySway(track);
+    });
+    return;
+  }
+  oscillator.frequency.setTargetAtTime(center, now, swayTimeConstant);
+  if (spread) {
+    if (!media.swayRate) {
+      media.swayRate = startSwayOscillator(context, oscillator.frequency, now);
+      media.swayRate.oscillator.frequency.value = 1 / [487, 541, 599, 659][track.number - 1];
+    }
+    media.swayRate.depth.gain.setTargetAtTime(spread, now, swayTimeConstant);
+  }
+}
+
 function routeEQ(track) {
   const media = track.media;
   if (!media?.source) return;
@@ -2180,7 +2295,10 @@ function disposeMedia(track) {
   media.audio.pause();
   media.source?.disconnect();
   for (const filter of media.filters.values()) filter.disconnect();
+  stopSwayOscillator(media.swayRate);
+  stopSwayOscillator(media.swayMain);
   media.gain?.disconnect();
+  media.swayGain?.disconnect();
   media.audio.removeAttribute('src');
   media.audio.load();
 }
@@ -2262,10 +2380,13 @@ function playTracks(selected) {
     try {
       if (mode !== 'direct' && !media.source) {
         media.gain = context.createGain();
+        media.swayGain = context.createGain();
         media.source = context.createMediaElementSource(audio);
-        media.gain.connect(mixGain);
+        media.gain.connect(media.swayGain);
+        media.swayGain.connect(mixGain);
         applyVolume(track);
         routeEQ(track);
+        applySway(track);
       }
       restorePosition(media);
       if (audio.ended || (Number.isFinite(audio.duration) && audio.currentTime >= audio.duration)) {
@@ -2408,13 +2529,39 @@ function showSeek(track) {
   seekValue.textContent = seek.disabled ? '— / —' : formatSeekTime(audio.currentTime) + ' / ' + formatSeekTime(duration);
 }
 
+function formatSwayPeriod(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return (minutes ? minutes + '分' : '') + (remainder ? remainder + '秒' : '');
+}
+
+function renderSway(track) {
+  const { swayToggle, swayMin, swayMax, swayDepth, swayPeriod, swayAmount, swayNote } = track.ui;
+  const { enabled, minSeconds, maxSeconds, depthPercent } = track.sway;
+  const direct = mode === 'direct';
+  swayToggle.checked = enabled;
+  swayToggle.disabled = direct;
+  swayNote.hidden = !direct;
+  swayMin.disabled = swayMax.disabled = swayDepth.disabled = direct || !enabled;
+  swayMin.value = minSeconds;
+  swayMax.value = maxSeconds;
+  swayDepth.value = depthPercent;
+  swayMin.setAttribute('aria-valuetext', formatSwayPeriod(minSeconds));
+  swayMax.setAttribute('aria-valuetext', formatSwayPeriod(maxSeconds));
+  swayDepth.setAttribute('aria-valuetext', depthPercent + '%');
+  swayPeriod.textContent = '1往復：' + formatSwayPeriod(minSeconds) +
+    (minSeconds === maxSeconds ? '' : '〜' + formatSwayPeriod(maxSeconds));
+  swayAmount.textContent = '最大' + depthPercent + '%下がる';
+}
+
 function showTrackPanels() {
   for (const track of tracks) {
-    const { add, layer, artworkFrame, mute, volume, volumeValue, filename } = track.ui;
+    const { add, layer, artworkFrame, mute, volume, volumeValue, filename, swayIndicator } = track.ui;
     const empty = emptyTrack(track);
     add.hidden = !empty;
     layer.hidden = empty;
     if (!track.url && !empty) filename.textContent = '保存済みの割り当て';
+    swayIndicator.hidden = !(track.url && mode !== 'direct' && track.sway.enabled && track.sway.depthPercent > 0);
     artworkFrame.classList.toggle('isPlaying', active(track));
     layer.classList.toggle('isMuted', track.muted);
     mute.setAttribute('aria-pressed', String(track.muted));
@@ -2434,7 +2581,7 @@ function addTrack(track) {
     <div class="trackLayer">
       <span class="layerArtwork" aria-hidden="true"><span class="artwork"></span></span>
       <div>
-        <div class="layerTitle"><p class="filename">音源未選択</p><output for="volume-${number}"></output></div>
+        <div class="layerTitle"><p class="filename">音源未選択</p><span class="swayIndicator" role="img" aria-label="音量の揺れ オン" hidden>${lineIcon('M2 12c4-10 6-10 10 0s6 10 10 0')}</span><output for="volume-${number}"></output></div>
         <input id="volume-${number}" class="volume" type="range" min="0" max="100" aria-label="トラック ${number} の音量" aria-describedby="directNote">
       </div>
       <button class="mute iconButton" type="button" aria-label="トラック ${number} のミュート" aria-pressed="false">${lineIcon(speakerPath + volumeWaves)}</button>
@@ -2460,6 +2607,15 @@ function addTrack(track) {
       <output class="seekTime" for="seek-${number}">— / —</output>
     </div>
     <label class="check"><input class="loop" type="checkbox">ループ</label>
+    <div class="swaySettings">
+      <label class="check"><input class="swayToggle" type="checkbox">音量の揺れ</label>
+      <p class="note swayNote" hidden>直接再生では音量の揺れを使えません</p>
+      <label>最短<input class="swayMin" id="sway-min-${number}" type="range" min="20" max="180" step="5"></label>
+      <label>最長<input class="swayMax" id="sway-max-${number}" type="range" min="20" max="180" step="5"></label>
+      <output class="swayPeriod" for="sway-min-${number} sway-max-${number}"></output>
+      <label>最大で下げる量<input class="swayDepth" id="sway-depth-${number}" type="range" min="0" max="80" step="5"></label>
+      <output class="swayAmount" for="sway-depth-${number}"></output>
+    </div>
     <div class="eq">
       <div class="row">
         <label class="check"><input type="checkbox">EQ オン</label>
@@ -2494,6 +2650,9 @@ function addTrack(track) {
     dialog, sheet, add, more, layer: find('.trackLayer'), artwork: find('.artwork'),
     artworkFrame: find('.layerArtwork'), mute: find('.mute'), volumeValue: find('output'),
     volume: find('.volume'), filename: find('.filename'), loop: findInSheet('.loop'),
+    swayIndicator: find('.swayIndicator'), swayToggle: findInSheet('.swayToggle'),
+    swayMin: findInSheet('.swayMin'), swayMax: findInSheet('.swayMax'), swayDepth: findInSheet('.swayDepth'),
+    swayPeriod: findInSheet('.swayPeriod'), swayAmount: findInSheet('.swayAmount'), swayNote: findInSheet('.swayNote'),
     sheetTitle: findInSheet('h2'), sheetArtwork: findInSheet('.artwork'),
     error: findInSheet('.error'), saveStatus: findInSheet('.saveStatus'),
     seek: findInSheet('.seek'), seekValue: findInSheet('.seekTime'),
@@ -2534,10 +2693,33 @@ function addTrack(track) {
     if (track.media) track.media.audio.loop = track.loop;
     save();
   });
+  const updateSway = () => {
+    renderSway(track);
+    applySway(track);
+    showTrackPanels();
+    save();
+  };
+  ui.swayToggle.addEventListener('change', () => {
+    track.sway.enabled = ui.swayToggle.checked;
+    updateSway();
+  });
+  ui.swayMin.addEventListener('input', () => {
+    track.sway.minSeconds = Math.min(Number(ui.swayMin.value), track.sway.maxSeconds);
+    updateSway();
+  });
+  ui.swayMax.addEventListener('input', () => {
+    track.sway.maxSeconds = Math.max(Number(ui.swayMax.value), track.sway.minSeconds);
+    updateSway();
+  });
+  ui.swayDepth.addEventListener('input', () => {
+    track.sway.depthPercent = Number(ui.swayDepth.value);
+    updateSway();
+  });
   findInSheet('.remove').addEventListener('click', () => {
     if (!confirm('トラック ' + number + ' の曲を取り外しますか？ ライブラリからは消えません')) return;
     track.muted = false;
     track.loop = loop.checked = true;
+    track.sway = normalizeSway();
     replaceFile(track, null);
   });
   const eqToggle = ui.panel.querySelector('input');
