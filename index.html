@@ -428,7 +428,7 @@ select { max-width:100%; }
   </div>
   <p id="sleepTimerEmpty" hidden>タイマーを設定するには、曲を入れてください。</p>
   <p id="sleepTimerDescription">時間が来たら、最後の30秒で音を小さくして全体を一時停止します。</p>
-  <p id="sleepTimerDirect" hidden>直接再生モードでは音を小さくせずに止まります。</p>
+  <p id="sleepTimerDirect" hidden>直接再生モードでは音を小さくできないため、画面ロック中は止まらず、次に画面を開いたときに止まります。</p>
   <div id="sleepTimerActive" class="row" hidden>
     <p id="sleepTimerRemaining"></p>
     <button id="sleepTimerCancel" type="button">タイマーを解除</button>
@@ -2503,14 +2503,16 @@ function checkSleepTimer(volumeChanged = false) {
     showSleepTimer();
     return;
   }
-  if (remaining <= 30000 && mode !== 'direct' && masterGain &&
+  if (mode !== 'direct' && masterGain &&
       (sleepTimer.fadeGain !== masterGain || volumeChanged)) {
     const gain = masterGain.gain;
     const now = context.currentTime;
-    const value = volumeChanged ? masterVolume / 100 : gain.value;
+    const seconds = remaining / 1000;
+    const value = masterVolume / 100;
     gain.cancelScheduledValues(now);
     gain.setValueAtTime(value, now);
-    gain.linearRampToValueAtTime(0, now + remaining / 1000);
+    gain.setValueAtTime(value, now + Math.max(0, seconds - 30));
+    gain.linearRampToValueAtTime(0, now + seconds);
     sleepTimer.fadeGain = masterGain;
   }
   showSleepTimer(remaining);
