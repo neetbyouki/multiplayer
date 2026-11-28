@@ -69,6 +69,17 @@ select { max-width:100%; }
       </div>
       <label class="level">マスター音量<input id="master" type="range" min="0" max="100"><output id="masterValue" for="master"></output></label>
       <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
+      <details id="masterEQ">
+        <summary>全体EQ</summary>
+        <div class="eq">
+          <div class="row">
+            <label class="check"><input id="masterEQToggle" type="checkbox">EQ オン</label>
+            <button id="masterEQReset" type="button">フラットに戻す</button>
+          </div>
+          <p id="masterEQNote" class="note"></p>
+          <div class="bands"></div>
+        </div>
+      </details>
     </section>
     <div id="slots" role="group" aria-label="トラック枠"></div>
     <div id="trackControls"></div>
@@ -161,8 +172,14 @@ const tracks = Array.from({ length: 4 }, (_, index) => {
 });
 let mode = modeNotes.has(stored?.mode) ? stored.mode : 'standard';
 let masterVolume = bounded(stored?.master, 0, 100, 65);
+const masterEQ = {
+  enabled: stored?.masterEQ?.enabled !== false,
+  bands: frequencies.map((_, band) => bounded(stored?.masterEQ?.bands?.[band], -12, 12, 0))
+};
+const masterFilters = new Map();
 let context;
 let masterGain;
+let mixGain;
 let openEQ;
 let openTrack;
 let libraryTarget;
@@ -175,6 +192,7 @@ function save() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
       mode, master: masterVolume,
+      masterEQ,
       slots: tracks.map(({ volume, eq, bands, libraryId }) => ({ volume, eq, bands, libraryId }))
     }));
   } catch { storageDenied(); }
@@ -902,6 +920,40 @@ function routeEQ(track) {
   tail.connect(media.gain);
 }
 
+function routeMasterEQ() {
+  if (!mixGain) return;
+  const bands = masterEQ.enabled ? availableBands() : [];
+  const previous = [...masterFilters.values()];
+  const filters = bands.map(band => {
+    let filter = masterFilters.get(band);
+    if (!filter) {
+      filter = context.createBiquadFilter();
+      filter.type = 'peaking';
+      filter.frequency.value = frequencies[band];
+      filter.Q.value = 1.4;
+      filter.gain.value = masterEQ.bands[band];
+      masterFilters.set(band, filter);
+    }
+    return filter;
+  });
+  // モード変更で再利用するフィルターだけ、組み直す前に出力を外す。
+  const reused = new Set(previous.filter(filter => filters.includes(filter)));
+  let head = masterGain;
+  for (const filter of filters.reverse()) {
+    if (reused.has(filter)) filter.disconnect();
+    filter.connect(head);
+    head = filter;
+  }
+  // オン・オフ時は切替先を先に用意し、合流点の接続だけを切り替える。
+  mixGain.disconnect();
+  mixGain.connect(head);
+  for (const band of masterFilters.keys()) {
+    if (bands.includes(band)) continue;
+    masterFilters.get(band).disconnect();
+    masterFilters.delete(band);
+  }
+}
+
 function restorePosition(media) {
   const { audio, position } = media;
   if (!position || !audio.readyState) return;
@@ -989,6 +1041,8 @@ function playTracks(selected) {
         masterGain = context.createGain();
         masterGain.gain.value = masterVolume / 100;
         masterGain.connect(context.destination);
+        mixGain = context.createGain();
+        routeMasterEQ();
       }
       if (context.state !== 'running') resume = context.resume();
     } catch {
@@ -1016,7 +1070,7 @@ function playTracks(selected) {
       if (mode !== 'direct' && !media.source) {
         media.gain = context.createGain();
         media.source = context.createMediaElementSource(audio);
-        media.gain.connect(masterGain);
+        media.gain.connect(mixGain);
         applyVolume(track);
         routeEQ(track);
       }
@@ -1059,11 +1113,17 @@ function changeMode(next) {
     }
   }
   if (mode === 'direct' && context) {
+    mixGain.disconnect();
+    for (const filter of masterFilters.values()) filter.disconnect();
+    masterFilters.clear();
     masterGain.disconnect();
     context.close().catch(() => {});
-    context = masterGain = null;
+    context = masterGain = mixGain = null;
+  } else {
+    routeMasterEQ();
   }
   if (openEQ) renderEQ(openEQ);
+  renderMasterEQ();
   showControls();
   save();
 }
@@ -1085,7 +1145,11 @@ function renderEQ(track) {
   panel.querySelector('p').textContent = !bands.length ? modeNotes.get(mode)
     : !track.eq ? 'このトラックの EQ はオフです。オンにすると調整できます。'
     : mode === 'light' ? modeNotes.get(mode) : '';
-  const rows = panel.querySelector('.bands');
+  renderBandRows(panel.querySelector('.bands'), bands, track.bands, track.eq,
+    (index, value) => setBand(track, index, value));
+}
+
+function renderBandRows(rows, bands, values, enabled, setValue) {
   rows.replaceChildren();
   for (const index of bands) {
     const hz = frequencies[index];
@@ -1096,17 +1160,36 @@ function renderEQ(track) {
     const slider = row.querySelector('input');
     const value = row.querySelector('output');
     slider.setAttribute('aria-label', frequency);
-    slider.disabled = !track.eq;
-    slider.value = track.bands[index];
+    slider.disabled = !enabled;
+    slider.value = values[index];
     const showValue = () => { value.textContent = (Number(slider.value) > 0 ? '+' : '') + slider.value + ' dB'; };
     slider.addEventListener('input', () => {
-      setBand(track, index, Number(slider.value));
+      setValue(index, Number(slider.value));
       showValue();
       save();
     });
     showValue();
     rows.append(row);
   }
+}
+
+function setMasterBand(index, value) {
+  masterEQ.bands[index] = value;
+  const filter = masterFilters.get(index);
+  if (filter) filter.gain.value = value;
+}
+
+function renderMasterEQ() {
+  const bands = availableBands();
+  const toggle = byId('masterEQToggle');
+  toggle.checked = masterEQ.enabled;
+  toggle.disabled = !bands.length;
+  byId('masterEQReset').disabled = !bands.length || !masterEQ.enabled;
+  byId('masterEQNote').textContent = !bands.length ? modeNotes.get(mode)
+    : !masterEQ.enabled ? '全体EQはオフです。オンにすると調整できます。'
+    : mode === 'light' ? modeNotes.get(mode) : '';
+  renderBandRows(byId('masterEQ').querySelector('.bands'), bands, masterEQ.bands,
+    masterEQ.enabled, setMasterBand);
 }
 
 function showSeek(track) {
@@ -1252,6 +1335,18 @@ function addTrack(track) {
 }
 
 byId('mode').addEventListener('change', event => changeMode(event.target.value));
+byId('masterEQToggle').addEventListener('change', event => {
+  masterEQ.enabled = event.target.checked;
+  routeMasterEQ();
+  renderMasterEQ();
+  save();
+});
+byId('masterEQReset').addEventListener('click', () => {
+  for (const band of availableBands()) setMasterBand(band, 0);
+  renderMasterEQ();
+  save();
+});
+renderMasterEQ();
 byId('master').value = masterVolume;
 byId('masterValue').textContent = masterVolume + '%';
 byId('master').addEventListener('input', event => {
