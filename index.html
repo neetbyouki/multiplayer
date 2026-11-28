@@ -31,10 +31,13 @@ summary { padding-block:10px; }
 .file,.check { display:inline-flex; align-items:center; gap:6px; }
 .file { position:relative; }
 .file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
-.level,.band { display:grid; grid-template-columns:auto minmax(0,1fr) 4ch; align-items:center; gap:8px; }
-.band { grid-template-columns:7ch minmax(0,1fr) 7ch; font-variant-numeric:tabular-nums; }
+.level { display:grid; grid-template-columns:auto minmax(0,1fr) 4ch; align-items:center; gap:8px; }
 input[type=range] { width:100%; min-width:0; min-height:44px; margin:0; }
 output { text-align:right; white-space:nowrap; }
+.bands { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
+.band { display:grid; grid-template-rows:2.4em 160px auto; align-items:center; gap:4px; text-align:center; font-size:.6875rem; line-height:1.2; font-variant-numeric:tabular-nums; }
+.band output { text-align:center; white-space:normal; }
+.band input[type=range] { height:100%; writing-mode:vertical-lr; direction:rtl; touch-action:none; }
 select { max-width:100%; }
 .note,.filename { color:var(--dim); }
 .note,.error { font-size:.875rem; }
@@ -1154,9 +1157,10 @@ function renderBandRows(rows, bands, values, enabled, setValue) {
   for (const index of bands) {
     const hz = frequencies[index];
     const frequency = hz >= 1000 ? hz / 1000 + ' kHz' : hz + ' Hz';
+    const caption = hz >= 1000 ? hz / 1000 + 'k' : hz;
     const row = document.createElement('label');
     row.className = 'band';
-    row.innerHTML = '<span>' + frequency + '</span><input type="range" min="-12" max="12"><output></output>';
+    row.innerHTML = '<output></output><input type="range" min="-12" max="12"><span>' + caption + '</span>';
     const slider = row.querySelector('input');
     const value = row.querySelector('output');
     slider.setAttribute('aria-label', frequency);
