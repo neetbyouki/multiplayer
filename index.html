@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src &#39;unsafe-inline&#39; https://accounts.google.com/gsi/style; media-src blob:; img-src data:; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com; base-uri &#39;none&#39;; form-action &#39;none&#39;">
 <link rel="icon" href="data:,">
 <title>MultiPlayer</title>
@@ -11,7 +11,7 @@
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 body { margin:0; background:var(--bg); color:var(--text); font:1rem/1.5 system-ui,sans-serif; }
-main { max-width:42rem; margin:auto; padding:14px 12px 28px; }
+main { max-width:42rem; margin:auto; padding:calc(14px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) calc(84px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 header,.row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 header { justify-content:space-between; margin-bottom:14px; }
 h1,h2,h3,p { margin:0; overflow-wrap:anywhere; }
@@ -41,7 +41,16 @@ select { max-width:100%; }
 .error { color:#ffbeb0; }
 .error:empty,.note:empty { margin:0; }
 .eq { border-top:1px solid var(--line); padding-top:10px; }
-#add { width:100%; }
+#tabs { position:fixed; z-index:1; bottom:0; inset-inline:0; background:var(--bg); border-top:1px solid var(--line); padding:8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+#tabs .row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); max-width:40.5rem; margin:auto; }
+#tabs button { padding-inline:4px; font-size:.9rem; }
+#tabs [aria-current="page"] { background:var(--accent); color:#10251f; border-color:var(--accent); font-weight:600; }
+#slots { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
+.slot { display:grid; align-content:center; justify-items:center; gap:4px; min-height:94px; min-width:0; padding:8px; }
+.slot span { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.slot .slotName { font-size:.875rem; }
+#trackControls .level { grid-template-columns:5ch minmax(0,1fr) 6ch; }
+#driveLibrary { margin-top:14px; }
 .libraryEntry { border-top:1px solid var(--line); padding-block:8px; }
 .libraryEntry .row { margin-top:6px; }
 .saveStatus:empty { display:none; }
@@ -51,21 +60,19 @@ select { max-width:100%; }
 </head>
 <body>
 <main>
-  <header>
-    <h1>MultiPlayer</h1>
-    <div class="row">
-      <button id="libraryButton" type="button" aria-expanded="false" aria-controls="library">保存済みの曲</button>
-      <button id="settingsButton" type="button" aria-expanded="false" aria-controls="settings">設定</button>
-    </div>
-  </header>
-  <section aria-label="全体操作">
-    <div class="row">
-      <button id="playAll" class="primary" type="button">全体再生</button>
-      <button id="pauseAll" type="button">全体一時停止</button>
-    </div>
-    <label class="level">マスター音量<input id="master" type="range" min="0" max="100"><output id="masterValue" for="master"></output></label>
-    <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
-  </section>
+  <header><h1>MultiPlayer</h1></header>
+  <div id="player" aria-label="プレーヤー">
+    <section aria-label="全体操作">
+      <div class="row">
+        <button id="playAll" class="primary" type="button">全体再生</button>
+        <button id="pauseAll" type="button">全体一時停止</button>
+      </div>
+      <label class="level">マスター音量<input id="master" type="range" min="0" max="100"><output id="masterValue" for="master"></output></label>
+      <p id="directNote" class="note" hidden>直接再生中の音量は、端末の音量ボタンで調整してください。</p>
+    </section>
+    <div id="slots" role="group" aria-label="トラック枠"></div>
+    <div id="trackControls"></div>
+  </div>
   <aside id="settings" aria-labelledby="settingsTitle" hidden>
     <h2 id="settingsTitle">設定</h2>
     <label class="row" for="mode">再生モード
@@ -89,23 +96,32 @@ select { max-width:100%; }
     </div>
   </aside>
   <aside id="library" aria-labelledby="libraryTitle" hidden>
-    <section aria-labelledby="driveTitle">
-      <h2 id="driveTitle">Google Drive の曲</h2>
+    <h2 id="libraryTitle" tabindex="-1">ライブラリ</h2>
+    <p id="slotTarget" class="note" hidden></p>
+    <label class="file">端末から取り込む<input id="deviceFile" type="file"></label>
+    <p id="deviceStatus" class="note" role="status"></p>
+    <h3>保存済みの曲</h3>
+    <p id="libraryTotal" class="note"></p>
+    <p id="libraryUsage" class="note"></p>
+    <p id="libraryStatus" class="note" role="status"></p>
+    <div id="libraryEntries"></div>
+    <section id="driveLibrary" aria-labelledby="driveTitle">
+      <h3 id="driveTitle">Google Drive の曲</h3>
       <button id="driveConnect" type="button">Google Drive に接続</button>
       <p id="driveStatus" class="note" role="status"></p>
       <div id="driveEntries" hidden></div>
       <button id="driveNext" type="button" hidden>次の曲を表示</button>
     </section>
-    <h2 id="libraryTitle">保存済みの曲</h2>
-    <p id="libraryTotal" class="note"></p>
-    <p id="libraryUsage" class="note"></p>
-    <p id="libraryStatus" class="note" role="status"></p>
-    <div id="libraryEntries"></div>
   </aside>
-  <div id="tracks"></div>
-  <button id="add" type="button">トラックを追加</button>
   <p id="storageNote" class="note" role="status" hidden>この環境では設定を保存できません。開いている間は設定を使えます。</p>
 </main>
+<nav id="tabs" aria-label="画面切り替え">
+  <div class="row">
+    <button type="button" aria-controls="player" aria-current="page">プレーヤー</button>
+    <button type="button" aria-controls="library">ライブラリ</button>
+    <button type="button" aria-controls="settings">設定</button>
+  </div>
+</nav>
 <script>
 'use strict';
 
@@ -148,6 +164,8 @@ let masterVolume = bounded(stored?.master, 0, 100, 65);
 let context;
 let masterGain;
 let openEQ;
+let openTrack;
+let libraryTarget;
 let userStarted = false;
 let mediaSession;
 try { mediaSession = navigator.mediaSession; } catch {}
@@ -215,8 +233,9 @@ async function showProtection() {
 }
 
 async function saveSelectedFile(track, file) {
-  const revision = track.revision;
-  track.ui.saveStatus.textContent = 'iPhone に保存中…';
+  const revision = track?.revision;
+  const status = byId('deviceStatus');
+  status.textContent = '端末に保存中…';
   try {
     await openLibrary();
     requestLibraryProtection();
@@ -235,15 +254,17 @@ async function saveSelectedFile(track, file) {
         result(id);
       };
     });
-    if (track.revision === revision) {
-      if (deletingSongs.has(id)) throw new Error('Song is being deleted');
+    if (deletingSongs.has(id)) throw new Error('Song is being deleted');
+    if (track && track.revision === revision) {
       track.libraryId = id;
       track.ui.saveStatus.textContent = '保存済み';
       save();
     }
+    status.textContent = '保存しました';
     refreshOpenLibrary();
   } catch {
-    if (track.revision === revision) {
+    status.textContent = '端末に保存できませんでした';
+    if (track && track.revision === revision) {
       track.ui.saveStatus.textContent = '保存できませんでした（今回だけ再生できます）';
     }
   }
@@ -287,14 +308,53 @@ const formatMB = bytes => new Intl.NumberFormat('ja-JP', {
   maximumFractionDigits: 2
 }).format(bytes / 1e6) + ' MB';
 
-const defaultTrack = () => tracks.find(track => track.ui && !track.url && !track.libraryId)
-  ?? tracks.find(track => !track.ui) ?? tracks[0];
+const emptyTrack = track => !track.url && !track.libraryId;
+const tabs = [...byId('tabs').querySelectorAll('button')];
+
+function showTab(id, target = null) {
+  libraryTarget = target;
+  for (const tab of tabs) {
+    const panel = byId(tab.getAttribute('aria-controls'));
+    panel.hidden = panel.id !== id;
+    if (panel.hidden) tab.removeAttribute('aria-current');
+    else tab.setAttribute('aria-current', 'page');
+  }
+  const hint = byId('slotTarget');
+  hint.hidden = !target;
+  hint.textContent = target ? 'トラック ' + target.number + ' に入れる曲を選択' : '';
+  if (id === 'library') {
+    updateLibraryTargets();
+    refreshLibrary();
+  }
+  if (id === 'settings') showProtection();
+  window.scrollTo(0, 0);
+}
+
+for (const tab of tabs) {
+  tab.addEventListener('click', () => showTab(tab.getAttribute('aria-controls')));
+}
+
+function finishAssignment(track) {
+  openTrack = track;
+  showTrackPanels();
+  showTab('player');
+  track.ui.slot.focus();
+}
+
+function assignmentTarget(select) {
+  const track = libraryTarget ?? tracks[Number(select.value) - 1] ?? tracks.find(emptyTrack);
+  return track && emptyTrack(track) ? track : null;
+}
 
 function updateLibraryTargets() {
-  for (const assign of byId("library").querySelectorAll(".assignSong")) {
-    const select = assign.parentElement.querySelector("select");
-    const number = Number(select.value) || defaultTrack().number;
-    assign.textContent = "トラック " + number + " に入れる";
+  for (const assign of byId('library').querySelectorAll('.assignSong')) {
+    const select = assign.parentElement.querySelector('select');
+    select.hidden = Boolean(libraryTarget);
+    for (const track of tracks) select.options[track.number].disabled = !emptyTrack(track);
+    if (select.selectedOptions[0]?.disabled) select.value = '';
+    const track = assignmentTarget(select);
+    assign.textContent = track ? 'トラック ' + track.number + ' に入れる' : '空き枠なし';
+    assign.disabled = !track || assign.dataset.pending === 'true' || deletingSongs.has(assign.dataset.songId);
   }
 }
 
@@ -314,9 +374,13 @@ function renderLibraryEntry(song, allowDelete = true) {
   for (const track of tracks) select.add(new Option('トラック ' + track.number, track.number));
   select.addEventListener('change', updateLibraryTargets);
   const assign = row.querySelector('.assignSong');
+  assign.dataset.songId = song.id;
   assign.addEventListener('click', async () => {
-    const track = tracks[Number(select.value) - 1] ?? defaultTrack();
+    const track = assignmentTarget(select);
+    if (!track) return;
+    const target = libraryTarget;
     const revision = track.revision;
+    assign.dataset.pending = 'true';
     assign.disabled = true;
     byId('libraryStatus').textContent = '';
     try {
@@ -326,12 +390,13 @@ function renderLibraryEntry(song, allowDelete = true) {
         await refreshLibrary(missingSong);
         return;
       }
-      if (!track.ui) addTrack(track);
       replaceFile(track, blob, song.name, song.id);
+      if (!byId('library').hidden && libraryTarget === target) finishAssignment(track);
     } catch {
       byId('libraryStatus').textContent = '保存済みの曲を読み込めませんでした';
     } finally {
-      assign.disabled = deletingSongs.has(song.id);
+      delete assign.dataset.pending;
+      updateLibraryTargets();
     }
   });
   const remove = row.querySelector(".deleteSong");
@@ -402,11 +467,25 @@ function refreshOpenLibrary() {
   if (!byId('library').hidden) refreshLibrary();
 }
 
-byId('libraryButton').addEventListener('click', () => {
-  const library = byId('library');
-  library.hidden = !library.hidden;
-  byId('libraryButton').setAttribute('aria-expanded', String(!library.hidden));
-  refreshOpenLibrary();
+const deviceFile = byId('deviceFile');
+deviceFile.addEventListener('change', async () => {
+  const file = deviceFile.files[0];
+  deviceFile.value = '';
+  if (!file) return;
+  const track = libraryTarget;
+  try {
+    if (track) {
+      if (!emptyTrack(track)) return;
+      replaceFile(track, file);
+      finishAssignment(track);
+    }
+    deviceFile.disabled = true;
+    await saveSelectedFile(track, file);
+  } catch {
+    byId('deviceStatus').textContent = 'ファイルを開けませんでした。選び直してください。';
+  } finally {
+    deviceFile.disabled = false;
+  }
 });
 
 const driveApi = "https://www.googleapis.com/drive/v3/files";
@@ -770,9 +849,8 @@ function showControls() {
   byId('modeNote').textContent = playing ? 'モードを変更するには、全体一時停止を押してください。' : modeNotes.get(mode);
   byId('master').disabled = direct;
   byId('directNote').hidden = !direct;
-  byId('add').disabled = tracks.every(track => track.ui);
+  showTrackPanels();
   for (const track of tracks) {
-    if (!track.ui) continue;
     const { play, volume, eqButton, panel, directHint } = track.ui;
     play.textContent = active(track) ? '一時停止' : '再生';
     play.disabled = !track.url;
@@ -848,6 +926,9 @@ function makeMedia(track, position = 0) {
     showControls();
   });
   for (const event of ['play', 'pause', 'ended']) listen(event, showControls);
+  for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'emptied', 'error']) {
+    listen(event, () => showSeek(track));
+  }
   audio.src = track.url;
 }
 
@@ -873,7 +954,7 @@ function replaceFile(track, file, name = file?.name, libraryId = null) {
   track.revision++;
   track.ui.saveStatus.textContent = libraryId ? '保存済み' : '';
   track.ui.filename.textContent = file ? name : '音源未選択';
-  track.ui.fileText.textContent = file ? '差し替え' : 'ファイルを選ぶ';
+  showSeek(track);
   report(track);
   if (url) makeMedia(track);
   if (openEQ === track) renderEQ(track);
@@ -1028,28 +1109,50 @@ function renderEQ(track) {
   }
 }
 
+function showSeek(track) {
+  const audio = track.media?.audio;
+  const { seek, seekValue } = track.ui;
+  const duration = audio?.duration;
+  seek.disabled = Boolean(audio?.error) || !Number.isFinite(duration) || duration <= 0;
+  seek.max = seek.disabled ? 0 : duration;
+  seek.value = seek.disabled ? 0 : audio.currentTime;
+  const seconds = Math.floor(Number(seek.value));
+  seekValue.textContent = seek.disabled ? '—' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function showTrackPanels() {
+  for (const track of tracks) {
+    const { slot, slotName, card, controls } = track.ui;
+    const empty = emptyTrack(track);
+    const expanded = openTrack === track && !empty;
+    slotName.textContent = empty ? '＋' : track.url ? track.ui.filename.textContent : '保存済みの割り当て';
+    slot.setAttribute('aria-expanded', String(expanded));
+    slot.setAttribute('aria-label', 'トラック ' + track.number + (empty ? ' に曲を追加' : ' · ' + slotName.textContent));
+    card.hidden = !expanded;
+    controls.hidden = !track.url;
+  }
+}
+
 function addTrack(track) {
   const card = document.createElement('section');
   card.setAttribute('aria-labelledby', 'title-' + track.number);
   card.innerHTML = `
     <h2 id="title-${track.number}">トラック ${track.number}</h2>
     <p class="filename">音源未選択</p>
-    <div class="row">
-      <button class="play primary" type="button">再生</button>
-      <button class="mute" type="button" aria-pressed="false">ミュート</button>
-      <button class="eqButton" type="button" aria-controls="eq-${track.number}">EQ</button>
+    <div class="trackActions">
+      <div class="row">
+        <button class="play primary" type="button">再生</button>
+        <button class="mute" type="button" aria-pressed="false">ミュート</button>
+        <button class="eqButton" type="button" aria-controls="eq-${track.number}">EQ</button>
+      </div>
+      <label class="level">音量<input class="volume" type="range" min="0" max="100"><output></output></label>
+      <label class="level">シーク<input class="seek" type="range" min="0" max="0" step="any" disabled><output class="seekValue">—</output></label>
+      <p class="note directHint" hidden>直接再生中は端末側で音量を調整してください。</p>
+      <label class="check"><input class="loop" type="checkbox" checked>ループ</label>
     </div>
-    <label class="level">音量<input class="volume" type="range" min="0" max="100"><output></output></label>
-    <p class="note directHint" hidden>直接再生中は端末側で音量を調整してください。</p>
     <p class="error" role="status"></p>
     <p class="note saveStatus" role="status"></p>
-    <label class="file"><span>ファイルを選ぶ</span><input type="file" aria-label="トラック ${track.number} のファイル選択・差し替え"></label>
-    <details><summary>トラック操作</summary>
-      <div class="row">
-        <label class="check"><input class="loop" type="checkbox" checked>ループ</label>
-        <button class="remove" type="button">トラックを削除</button>
-      </div>
-    </details>
+    <button class="remove" type="button">曲を取り外す</button>
     <div class="eq" id="eq-${track.number}" hidden>
       <h3></h3>
       <div class="row">
@@ -1059,23 +1162,37 @@ function addTrack(track) {
       <p class="note"></p>
       <div class="bands"></div>
     </div>`;
+  const slot = document.createElement('button');
+  slot.type = 'button';
+  slot.className = 'slot';
+  slot.innerHTML = '<span>トラック ' + track.number + '</span><span class="slotName"></span>';
+  card.id = 'track-' + track.number;
+  slot.setAttribute('aria-controls', card.id);
+  slot.addEventListener('click', () => {
+    if (emptyTrack(track)) {
+      showTab('library', track);
+      byId('libraryTitle').focus();
+      return;
+    }
+    openTrack = openTrack === track ? null : track;
+    showTrackPanels();
+  });
+  byId('slots').append(slot);
   const find = selector => card.querySelector(selector);
   const ui = track.ui = {
-    card, filename: find('.filename'), error: find('.error'), fileText: find('.file span'),
+    card, slot, slotName: slot.querySelector('.slotName'), controls: find('.trackActions'),
+    filename: find('.filename'), error: find('.error'), seek: find('.seek'), seekValue: find('.seekValue'),
     saveStatus: find('.saveStatus'),
     play: find('.play'), volume: find('.volume'), eqButton: find('.eqButton'),
     panel: find('.eq'), directHint: find('.directHint')
   };
-  const fileInput = find('input[type=file]');
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files[0];
-    fileInput.value = '';
-    if (!file) return;
+  ui.seek.addEventListener('input', () => {
+    if (ui.seek.disabled || !track.media) return;
+    const audio = track.media.audio;
     try {
-      replaceFile(track, file);
-      saveSelectedFile(track, file);
-    }
-    catch { report(track, 'ファイルを開けませんでした。選び直してください。'); }
+      audio.currentTime = Number(ui.seek.value);
+    } catch {}
+    showSeek(track);
   });
   ui.play.addEventListener('click', () => {
     if (active(track)) pauseTrack(track);
@@ -1107,13 +1224,12 @@ function addTrack(track) {
   });
   find('.remove').addEventListener('click', () => {
     if (openEQ === track) openEQ = null;
-    replaceFile(track, null);
-    card.remove();
-    track.ui = null;
+    openTrack = null;
     track.muted = false;
-    track.loop = true;
-    if (!tracks.some(item => item.ui)) addTrack(tracks[0]);
-    showControls();
+    track.loop = loop.checked = true;
+    mute.setAttribute('aria-pressed', 'false');
+    replaceFile(track, null);
+    slot.focus();
   });
   ui.eqButton.addEventListener('click', () => {
     openEQ = openEQ === track ? null : track;
@@ -1132,22 +1248,10 @@ function addTrack(track) {
     renderEQ(track);
     save();
   });
-  const nextCard = tracks.slice(track.number).find(item => item.ui)?.ui.card;
-  byId('tracks').insertBefore(card, nextCard ?? null);
+  byId('trackControls').append(card);
 }
 
-byId('settingsButton').addEventListener('click', () => {
-  const settings = byId('settings');
-  settings.hidden = !settings.hidden;
-  byId('settingsButton').setAttribute('aria-expanded', String(!settings.hidden));
-  if (!settings.hidden) showProtection();
-});
 byId('mode').addEventListener('change', event => changeMode(event.target.value));
-byId('add').addEventListener('click', () => {
-  const slot = tracks.find(track => !track.ui);
-  if (slot) addTrack(slot);
-  showControls();
-});
 byId('master').value = masterVolume;
 byId('masterValue').textContent = masterVolume + '%';
 byId('master').addEventListener('input', event => {
@@ -1167,7 +1271,7 @@ if (mediaSession) {
   }
 }
 const remembered = tracks.filter(track => track.libraryId);
-for (const track of remembered.length ? remembered : [tracks[0]]) addTrack(track);
+for (const track of tracks) addTrack(track);
 for (const track of remembered) restoreTrack(track);
 showControls();
 </script>
